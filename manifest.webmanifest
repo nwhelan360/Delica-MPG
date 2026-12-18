@@ -1,0 +1,16 @@
+{
+  "name": "Van MPG",
+  "short_name": "Van MPG",
+  "description": "Fuel, MPG and maintenance log for your van",
+  "start_url": "./#overview",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#c63d23",
+  "theme_color": "#c63d23",
+  "icons": [
+    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
