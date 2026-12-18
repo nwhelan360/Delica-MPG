@@ -72,6 +72,7 @@ section.view{display:none}section.view.on{display:block}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
 .row .grow{margin-right:auto}
 .note{font-size:14px;color:var(--mute)}
+#carWarn p{margin:0}#carWarn p+p{margin-top:8px}#carWarn{border-color:var(--warn)}
 .banner{padding:10px 14px;border-radius:10px;background:var(--card);border:1px solid var(--line);margin-bottom:16px;font-size:15px}
 .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
 @media(max-width:820px){.grid2{grid-template-columns:minmax(0,1fr)}}
@@ -275,6 +276,18 @@ dialog form{padding:20px;display:grid;gap:12px}
       <input type="file" id="bkFile" accept=".json,application/json" hidden>
     </div>
     <p class="note" id="bkInfo"></p>
+    <div id="carSec" hidden>
+      <h2 style="margin-top:32px">Auto-start with your car</h2>
+      <p class="note" id="carState"></p>
+      <div class="banner" id="carWarn" hidden></div>
+      <label class="chk" id="carAutoL" hidden><input type="checkbox" id="carAuto"> Start trips automatically when the car connects</label>
+      <div class="row" style="margin-top:10px">
+        <button type="button" class="pri" id="carLink">Link your car</button>
+        <button type="button" id="carUnlink" hidden>Unlink</button>
+        <button type="button" class="ghost" id="carSettings">Phone settings</button>
+      </div>
+      <p class="note">Works with Android Auto, since it connects over the car’s Bluetooth. On Samsung, also set Phone settings → Battery → <b>Unrestricted</b> so the phone doesn’t stop trips on long drives.</p>
+    </div>
     <div id="installSec">
     <h2 style="margin-top:32px">Android app</h2>
     <p class="note">The Android app is the same app, plus a trip meter that keeps running with the screen off. Your log doesn’t move over by itself: save a backup here first, then use “Restore from backup” in the Android app.</p>
@@ -356,7 +369,7 @@ const $=i=>document.getElementById(i);
 // Running inside the Android app (Capacitor)? Then use native GPS, speech, sharing and clipboard.
 const NATIVE=!!window.Capacitor?.isNativePlatform?.();
 const plug=n=>{try{return NATIVE&&window.Capacitor.registerPlugin?window.Capacitor.registerPlugin(n):null}catch(e){return null}};
-const BG=plug('BackgroundGeolocation'),SPEECH=plug('SpeechRecognition'),SHARE=plug('Share'),FS=plug('Filesystem'),CLIP=plug('Clipboard'),NOTIF=plug('LocalNotifications');
+const TRIP=plug('Trip'),SPEECH=plug('SpeechRecognition'),SHARE=plug('Share'),FS=plug('Filesystem'),CLIP=plug('Clipboard');
 async function copyText(t){if(CLIP)return CLIP.write({string:t});return navigator.clipboard.writeText(t)}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
@@ -519,7 +532,7 @@ function renderSvc(items,C){
 }
 function renderTrips(){
   const t=[...S.trips].sort((a,b)=>b.start-a.start);
-  $('tripWrap').innerHTML=t.length?`<h3 style="margin:18px 0 6px">Saved trips</h3><table class="stack"><thead><tr><th>Date</th><th class="n">Miles</th><th class="n">Time</th><th class="n">Avg mph</th><th></th></tr></thead><tbody>${t.map(x=>{const h=(x.end-x.start)/36e5;return `<tr><td>${esc(new Date(x.start).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}</td><td class="n">${(+x.miles).toFixed(1)}</td><td class="n">${dur(x.end-x.start)}</td><td class="n">${h>0?(x.miles/h).toFixed(0):''}</td><td><div class="act"><button class="sm ghost" data-del-trip="${esc(x.id)}">Delete</button></div></td></tr>`}).join('')}</tbody></table>`:'';
+  $('tripWrap').innerHTML=t.length?`<h3 style="margin:18px 0 6px">Saved trips</h3><table class="stack"><thead><tr><th>Date</th><th class="n">Miles</th><th class="n">Time</th><th class="n">Avg mph</th><th></th></tr></thead><tbody>${t.map(x=>{const h=(x.end-x.start)/36e5;return `<tr><td>${esc(new Date(x.start).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}${x.auto?' <span class="note">· auto</span>':''}</td><td class="n">${(+x.miles).toFixed(1)}</td><td class="n">${dur(x.end-x.start)}</td><td class="n">${h>0?(x.miles/h).toFixed(0):''}</td><td><div class="act"><button class="sm ghost" data-del-trip="${esc(x.id)}">Delete</button></div></td></tr>`}).join('')}</tbody></table>`:'';
 }
 const dur=ms=>{const m=Math.floor(ms/6e4);return Math.floor(m/60)+':'+pad(m%60)};
 
@@ -649,15 +662,10 @@ function onPoint(c){
   saveTrip();tripUI();
 }
 async function startWatch(){
-  if(BG){
-    T.watch='starting';tripUI();
-    try{await NOTIF?.requestPermissions()}catch(e){}
-    try{
-      T.watch=await BG.addWatcher({backgroundTitle:'Delica MPG: trip running',backgroundMessage:'Counting miles. Open the app and tap Stop when you arrive.',requestPermissions:true,stale:false,distanceFilter:15},(loc,err)=>{
-        if(err){if(err.code==='NOT_AUTHORIZED'){stopWatch();gpsBlocked()}return}
-        if(loc)onPoint(loc);
-      });
-    }catch(e){T.watch=null;toast('Couldn’t start GPS: '+(e?.message||e))}
+  if(TRIP){
+    T.watch='native';tripUI();
+    try{await TRIP.start()}catch(e){T.watch=null;tripUI();if(e?.code==='NO_LOCATION')gpsBlocked();else toast('Couldn’t start GPS: '+(e?.message||e))}
+    return;
   }else{
     if(!('geolocation' in navigator)){gpsBlocked();return}
     keepAwake();
@@ -668,12 +676,50 @@ async function startWatch(){
 }
 $('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.last=null;saveTrip()}else T.last=null;startWatch()};
 function stopWatch(){
-  if(T.watch!=null){if(BG){if(T.watch!=='starting')BG.removeWatcher({id:T.watch}).catch(()=>{})}else navigator.geolocation.clearWatch(T.watch)}
+  if(T.watch!=null&&!TRIP)navigator.geolocation.clearWatch(T.watch)
   T.watch=null;clearInterval(T.tick);try{T.lock?.release()}catch(e){}T.lock=null;tripUI()
 }
 // Pick a running trip back up if the app was closed or reloaded mid-trip.
-try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.last=o.last||null;if(BG)startWatch();else tripUI()}}catch(e){}
-if(BG)$('gpsNote').innerHTML='Keeps counting with the screen off or while you use other apps. A notification shows while a trip runs.<br><b>On Samsung:</b> Settings → Apps → Delica MPG → Battery → <b>Unrestricted</b>, so the phone doesn’t stop it on long drives.';
+if(!TRIP)try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.last=o.last||null;tripUI()}}catch(e){}
+if(TRIP)$('gpsNote').innerHTML='Keeps counting with the screen off or while you use other apps. A notification shows while a trip runs. You can also have trips start by themselves when your phone connects to the van: see <a href="#setup">Setup → Auto-start with your car</a>.';
+/* native trips: the Android service records trips (also ones started by the car) and hands them over here */
+let importing=false;
+async function importTrips(){
+  if(!TRIP||importing)return;importing=true;
+  try{const r=await TRIP.takeTrips(),list=r?.trips||[];
+    for(const t of list)await put('trips',{id:uid(),start:t.start,end:t.end,miles:+(+t.miles).toFixed(2),auto:t.source==='auto'});
+    if(list.length===1)toast('Trip saved: '+(+list[0].miles).toFixed(1)+' mi'+(list[0].source==='auto'?' (recorded automatically)':''));
+    else if(list.length>1)toast(list.length+' trips saved, '+list.reduce((s,t)=>s+(+t.miles),0).toFixed(1)+' mi in total');
+  }catch(e){}finally{importing=false}
+}
+function applyTrip(d){
+  if(!d)return;
+  if(d.active){T.start=d.start;T.miles=+d.miles||0;T.watch='native';if(d.mph>=0)$('tMph').textContent=Math.round(d.mph);if(!T.tick)T.tick=setInterval(tripUI,1000)}
+  else{T.watch=null;T.start=0;T.miles=0;clearInterval(T.tick);T.tick=null}
+  tripUI();if(d.pending)importTrips();
+}
+async function syncNative(){if(!TRIP)return;try{const st=await TRIP.status();applyTrip(st);renderCar(st);importTrips()}catch(e){}}
+function renderCar(st){
+  const box=$('carSec');if(!TRIP||!st){box.hidden=true;return}box.hidden=false;
+  const warn=[];
+  if(!st.canLink){$('carState').textContent='Linking a car needs Android 13 or newer.';$('carLink').hidden=$('carUnlink').hidden=$('carAutoL').hidden=true;return}
+  if(st.carLinked){$('carState').innerHTML='Linked to <b></b>. Trips start when your phone connects to it and end about 90 seconds after it disconnects.';$('carState').querySelector('b').textContent=st.carName||'your car'}
+  else $('carState').textContent='Not linked yet. Do this in the van with the stereo on and your phone connected to it by Bluetooth.';
+  $('carLink').textContent=st.carLinked?'Link a different car':'Link your car';
+  $('carUnlink').hidden=$('carAutoL').hidden=!st.carLinked;$('carAuto').checked=!!st.autoStart;
+  if(st.carLinked&&st.background!=='granted')warn.push('Location is only allowed while the app is open, so trips can’t record when they start by themselves. Tap “Phone settings” → Permissions → Location → <b>Allow all the time</b>.');
+  if(st.carLinked&&st.notifications!=='granted')warn.push('Notifications are off, so you won’t see when a trip is running. Turn them on in Phone settings → Notifications.');
+  $('carWarn').innerHTML=warn.map(w=>'<p>'+w+'</p>').join('');$('carWarn').hidden=!warn.length;
+}
+if(TRIP){
+  TRIP.addListener('update',applyTrip);
+  document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncNative()});
+  $('carLink').onclick=async()=>{try{const r=await TRIP.linkCar();toast('Linked to '+(r?.name||'your car'))}catch(e){if(e?.code!=='CANCELLED')toast(e?.message||String(e))}syncNative()};
+  $('carUnlink').onclick=()=>ask('Unlink your car? Trips will no longer start by themselves.',async()=>{await TRIP.unlinkCar();syncNative();toast('Car unlinked')},'Unlink');
+  $('carAuto').onchange=async e=>{await TRIP.setAutoStart({on:e.target.checked});syncNative()};
+  $('carSettings').onclick=()=>TRIP.openSettings();
+  syncNative();
+}
 /* backup */
 $('bkSave').onclick=async()=>{const blob=new Blob([JSON.stringify({app:'van-mpg',v:1,exported:new Date().toISOString(),fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,cfg:S.cfg},null,1)],{type:'application/json'}),name='van-mpg-backup-'+today()+'.json',file=new File([blob],name,{type:'application/json'});
   if(FS&&SHARE){FS.writeFile({path:name,data:JSON.stringify(JSON.parse(await blob.text()),null,1),directory:'CACHE',encoding:'utf8'}).then(r=>SHARE.share({title:name,files:[r.uri]})).then(done).catch(e=>{if(!/cancel/i.test(e?.message||''))toast('Couldn’t share the backup: '+(e?.message||e))});return}
@@ -691,8 +737,9 @@ let deferred=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();
 $('installBtn').onclick=async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice;deferred=null;$('installBtn').hidden=true};
 if(!NATIVE&&'serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(NATIVE){$('installSec').hidden=true;$('askGo').removeAttribute('target')}
-$('tStop').onclick=()=>{const end=Date.now(),m=T.miles,s=T.start;stopWatch();T.start=0;T.miles=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
-function gpsBlocked(){const n=$('gpsNote');n.textContent=BG?'Location permission is off for Delica MPG. Open Settings → Apps → Delica MPG → Permissions → Location and allow it, then try again.':'Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)';if(BG){const b=document.createElement('button');b.type='button';b.textContent='Open settings';b.style.marginTop='8px';b.onclick=()=>BG.openSettings();n.append(document.createElement('br'),b)}}
+$('tStop').onclick=async()=>{if(TRIP){await TRIP.stop().catch(()=>{});applyTrip({active:false});await importTrips();return}
+  const end=Date.now(),m=T.miles,s=T.start;stopWatch();T.start=0;T.miles=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
+function gpsBlocked(){const n=$('gpsNote');n.textContent=TRIP?'Location permission is off for Delica MPG. Open Settings → Apps → Delica MPG → Permissions → Location and allow it, then try again.':'Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)';if(TRIP){const b=document.createElement('button');b.type='button';b.textContent='Open settings';b.style.marginTop='8px';b.onclick=()=>TRIP.openSettings();n.append(document.createElement('br'),b)}}
 function keepAwake(){try{navigator.wakeLock?.request('screen').then(l=>{T.lock=l;l.addEventListener?.('release',()=>{if(T.lock===l)T.lock=null})}).catch(()=>{})}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(T.watch!=null&&document.visibilityState==='visible'&&!T.lock)keepAwake()});
 

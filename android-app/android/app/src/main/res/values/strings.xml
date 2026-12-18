@@ -4,7 +4,4 @@
     <string name="title_activity_main">Delica MPG</string>
     <string name="package_name">app.delicampg.tracker</string>
     <string name="custom_url_scheme">app.delicampg.tracker</string>
-    <string name="capacitor_background_geolocation_notification_channel_name">Trip tracking</string>
-    <string name="capacitor_background_geolocation_notification_icon">drawable/ic_tracking</string>
-    <string name="capacitor_background_geolocation_notification_color">#c63d23</string>
 </resources>
