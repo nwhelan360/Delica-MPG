@@ -121,7 +121,7 @@ a.btn.pri{background:var(--red);border-color:var(--red);color:#fff}
 details summary{cursor:pointer;color:var(--teal);font-weight:600;min-height:32px}
 .hq{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .hq small{display:block;color:var(--mute)}
-.tripMeter{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;padding:18px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:14px}
+.tripMeter{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:18px;border-radius:14px;background:var(--card);border:1px solid var(--line);margin-bottom:14px}
 .tripMeter small{display:block;color:var(--mute);font-size:14px}
 @media(max-width:520px){.tripMeter{grid-template-columns:repeat(2,minmax(0,1fr))}.big{font-size:44px}}
 
@@ -230,12 +230,14 @@ dialog form{padding:20px;display:grid;gap:12px}
       <div><span class="num big" id="tMi">0.0</span><small>Miles</small></div>
       <div><span class="num big" id="tTime">0:00</span><small>Time</small></div>
       <div><span class="num big" id="tMph">0</span><small>MPH now</small></div>
+      <div><span class="num big" id="tHwy">–</span><small>% Highway</small></div>
     </div>
     <div class="row">
       <button type="button" class="pri" id="tStart">Start trip</button>
       <button type="button" id="tStop" disabled>Stop &amp; save</button>
       <span class="note" id="tAcc"></span>
     </div>
+    <p class="note">Highway = miles driven at 45 mph or faster; everything slower counts as city. Each fill-up also shows the highway/city split of the trips you recorded on that tank.</p>
     <div id="tripWrap"></div>
   </section>
 
@@ -289,6 +291,7 @@ dialog form{padding:20px;display:grid;gap:12px}
         <button type="button" class="ghost" id="carSettings">Phone settings</button>
       </div>
       <p class="note">With a USB cable, the app checks for Android Auto whenever the phone starts charging, so a trip usually starts within a minute of Android Auto coming up. A trip only ends once the phone has lost <i>both</i> the cable and the car’s Bluetooth for 90 seconds, so a Bluetooth dropout won’t cut it short. Linking the car’s Bluetooth as well is a good backup. On Samsung, set Phone settings → Battery → <b>Unrestricted</b>.</p>
+      <p class="note"><b>On the car screen:</b> Delica MPG also has an Android Auto screen with the trip meter, highway/city split, MPG and a Start/Stop button. Because it isn’t from the Play Store, turn it on once: open Android Auto settings on the phone, tap <i>Version</i> 10 times, then ⋮ → Developer settings → tick <b>Unknown sources</b>. Unplug and replug, and it appears in the Android Auto app launcher.</p>
     </div>
     <div id="installSec">
     <h2 style="margin-top:32px">Android app</h2>
@@ -417,15 +420,15 @@ async function boot(){
 /* ---------- calculations ---------- */
 function calc(){
   const fills=[...S.fills].filter(f=>num(f.odo)!=null).sort((a,b)=>a.odo-b.odo||(a.date||'').localeCompare(b.date||''));
-  let lastFull=null,gal=0,cost=0,totMi=0,totGal=0,totCost=0;
-  const mpg={},segs=[];
+  let lastFull=null,lastDate=null,gal=0,cost=0,totMi=0,totGal=0,totCost=0;
+  const mpg={},segs=[],from={};
   for(const f of fills){
-    if(lastFull==null){if(f.full)lastFull=f.odo;continue}
+    if(lastFull==null){if(f.full){lastFull=f.odo;lastDate=f.date}continue}
     gal+=+f.gal||0;cost+=+f.cost||0;
     if(f.full){
       const m=(f.odo-lastFull)*K();
-      if(m>0&&gal>0){mpg[f.id]=m/gal;segs.push({id:f.id,date:f.date,odo:f.odo,mpg:m/gal});totMi+=m;totGal+=gal;totCost+=cost}
-      lastFull=f.odo;gal=0;cost=0;
+      if(m>0&&gal>0){mpg[f.id]=m/gal;from[f.id]=lastDate;segs.push({id:f.id,date:f.date,from:lastDate,odo:f.odo,mpg:m/gal});totMi+=m;totGal+=gal;totCost+=cost}
+      lastFull=f.odo;lastDate=f.date;gal=0;cost=0;
     }
   }
   const odos=[num(S.cfg.odo),...fills.map(f=>f.odo),...S.svclog.map(s=>num(s.odo)),...S.items.map(i=>num(i.lastOdo))].filter(x=>x!=null);
@@ -437,7 +440,16 @@ function calc(){
   let mpd=null;
   if(P.length>1){const days=(P[P.length-1][0]-P[0][0])/dayMs,m=P[P.length-1][1]-P[0][1];if(days>=7&&m>0)mpd=m*K()/days}
   const spent=S.fills.reduce((s,f)=>s+(+f.cost||0),0),galAll=S.fills.reduce((s,f)=>s+(+f.gal||0),0);
-  return{fills,mpg,segs,avg:totGal?totMi/totGal:null,last:segs.length?segs[segs.length-1].mpg:null,cpm:totMi?totCost/totMi:null,odo,mpd,spent,galAll};
+  return{fills,mpg,from,segs,avg:totGal?totMi/totGal:null,last:segs.length?segs[segs.length-1].mpg:null,cpm:totMi?totCost/totMi:null,odo,mpd,spent,galAll};
+}
+/* highway vs city: GPS distance driven at HWY_MPH or faster counts as highway */
+const HWY_MPH=45;
+const hwyPct=t=>t.miles>0&&t.hwy!=null?Math.round(100*Math.min(1,t.hwy/t.miles)):null;
+// Driving mix of the trips recorded after `from` up to and including `to` (dates as YYYY-MM-DD).
+function driveMix(from,to){
+  let m=0,h=0,n=0;
+  for(const t of S.trips){if(t.hwy==null||!(t.miles>0))continue;const d=ymd(new Date(t.start));if((from&&d<=from)||(to&&d>to))continue;m+=+t.miles;h+=Math.min(+t.hwy,+t.miles);n++}
+  return n?{pct:Math.round(100*h/m),miles:m,trips:n}:null;
 }
 function svcStatus(it,C){
   const now=new Date();let r={dueMi:null,leftMi:null,dueDate:null,daysLeft:null,frac:0,state:'ok',est:null};
@@ -471,6 +483,7 @@ function render(){
   $('oGal').textContent=C.galAll?C.galAll.toFixed(1):'—';
   $('oRange').textContent=C.avg&&num(S.cfg.tank)?mi(C.avg*S.cfg.tank)+' mi':'—';
   renderFuel(C);renderSvc(items,C);renderTrips();drawChart(C);
+  if(TRIP?.setSummary)TRIP.setSummary({avgMpg:C.avg?C.avg.toFixed(1):'',lastMpg:C.last?C.last.toFixed(1):'',next:nxt?$('sNextL').textContent+': '+$('sNext').textContent:''}).catch(()=>{});
   if(document.activeElement?.closest?.('#setupForm')==null){$('cfgName').value=S.cfg.name||'';$('cfgTank').value=S.cfg.tank??'';$('cfgCur').value=S.cfg.cur||'';$('cfgUnit').value=U();$('cfgDesc').value=desc()}
 }
 function rank(x){const o={over:0,soon:1,ok:2,unset:3}[x.s.state];return o*10-x.s.frac}
@@ -512,7 +525,9 @@ function renderFuel(C){
     const ppg=f.gal&&f.cost?f.cost/f.gal:null,m=C.mpg[f.id];
     const line=[odoT(f.odo),(+f.gal||0).toFixed(3)+' gal'+(f.full?'':' (partial)'),f.cost!=null&&f.cost!==''?money(f.cost)+(ppg?' · '+cur()+ppg.toFixed(3)+'/gal':''):''].filter(Boolean).join(' · ');
     const extra=[f.station,f.note].filter(Boolean).join(' · ');
-    return `<div class="fill"><div><div class="fd">${esc(fmtD(f.date))}</div><div class="meta">${esc(line)}</div>${extra?`<div class="meta">${esc(extra)}</div>`:''}</div><div class="fr">${m?`<span class="num mpg">${m.toFixed(1)}</span><small>MPG</small>`:`<small>${f.full?'first fill':'partial'}</small>`}</div><button class="sm ghost" data-edit-fill="${esc(f.id)}" aria-label="Edit fill-up">Edit</button></div>`}).join('')+'</div>';
+    const mix=m?driveMix(C.from[f.id],f.date):null;
+    const mixL=mix?`Driving this tank: ${mix.pct}% highway · ${100-mix.pct}% city (${mix.miles.toFixed(0)} mi tracked)`:'';
+    return `<div class="fill"><div><div class="fd">${esc(fmtD(f.date))}</div><div class="meta">${esc(line)}</div>${extra?`<div class="meta">${esc(extra)}</div>`:''}${mixL?`<div class="meta">${esc(mixL)}</div>`:''}</div><div class="fr">${m?`<span class="num mpg">${m.toFixed(1)}</span><small>MPG</small>`:`<small>${f.full?'first fill':'partial'}</small>`}</div><button class="sm ghost" data-edit-fill="${esc(f.id)}" aria-label="Edit fill-up">Edit</button></div>`}).join('')+'</div>';
 }
 
 function itemCard(x,full){
@@ -542,7 +557,7 @@ function renderSvc(items,C){
 }
 function renderTrips(){
   const t=[...S.trips].sort((a,b)=>b.start-a.start);
-  $('tripWrap').innerHTML=t.length?`<h3 style="margin:18px 0 6px">Saved trips</h3><table class="stack"><thead><tr><th>Date</th><th class="n">Miles</th><th class="n">Time</th><th class="n">Avg mph</th><th></th></tr></thead><tbody>${t.map(x=>{const h=(x.end-x.start)/36e5;return `<tr><td>${esc(new Date(x.start).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}${x.auto?' <span class="note">· auto</span>':''}</td><td class="n">${(+x.miles).toFixed(1)}</td><td class="n">${dur(x.end-x.start)}</td><td class="n">${h>0?(x.miles/h).toFixed(0):''}</td><td><div class="act"><button class="sm ghost" data-del-trip="${esc(x.id)}">Delete</button></div></td></tr>`}).join('')}</tbody></table>`:'';
+  $('tripWrap').innerHTML=t.length?`<h3 style="margin:18px 0 6px">Saved trips</h3><table class="stack"><thead><tr><th>Date</th><th class="n">Miles</th><th class="n">Time</th><th class="n">Avg mph</th><th class="n">Hwy / City</th><th></th></tr></thead><tbody>${t.map(x=>{const h=(x.end-x.start)/36e5;return `<tr><td>${esc(new Date(x.start).toLocaleString(undefined,{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}${x.auto?' <span class="note">· auto</span>':''}</td><td class="n">${(+x.miles).toFixed(1)}</td><td class="n">${dur(x.end-x.start)}</td><td class="n">${h>0?(x.miles/h).toFixed(0):''}</td><td class="n">${hwyPct(x)!=null?hwyPct(x)+'% / '+(100-hwyPct(x))+'%':''}</td><td><div class="act"><button class="sm ghost" data-del-trip="${esc(x.id)}">Delete</button></div></td></tr>`}).join('')}</tbody></table>`:'';
 }
 const dur=ms=>{const m=Math.floor(ms/6e4);return Math.floor(m/60)+':'+pad(m%60)};
 
@@ -658,17 +673,17 @@ let tt;function toast(t){const el=$('toast');el.textContent=t;el.classList.add('
 /* ---------- GPS trip meter ---------- */
 // In the browser this only runs while the app is on screen. In the Android app it runs as a
 // background service with a notification, so it keeps counting with the screen off.
-const T={watch:null,start:0,miles:0,last:null,tick:null,lock:null};
+const T={watch:null,start:0,miles:0,hwy:0,last:null,tick:null,lock:null};
 const TK=LK+'.trip';
 const hav=(a,b)=>{const R=3958.8,r=x=>x*Math.PI/180,dLa=r(b.latitude-a.latitude),dLo=r(b.longitude-a.longitude),h=Math.sin(dLa/2)**2+Math.cos(r(a.latitude))*Math.cos(r(b.latitude))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
-function tripUI(){ $('tMi').textContent=T.miles.toFixed(1);$('tTime').textContent=T.start?dur(Date.now()-T.start):'0:00';$('tStart').disabled=T.watch!=null;$('tStop').disabled=T.watch==null;$('tStart').textContent=T.start&&T.watch==null?'Resume trip':'Start trip'}
-function saveTrip(){try{localStorage.setItem(TK,JSON.stringify({start:T.start,miles:T.miles,last:T.last}))}catch(e){}}
+function tripUI(){ $('tMi').textContent=T.miles.toFixed(1);$('tHwy').textContent=T.miles>=0.1?Math.round(100*Math.min(1,T.hwy/T.miles)):'–';$('tTime').textContent=T.start?dur(Date.now()-T.start):'0:00';$('tStart').disabled=T.watch!=null;$('tStop').disabled=T.watch==null;$('tStart').textContent=T.start&&T.watch==null?'Resume trip':'Start trip'}
+function saveTrip(){try{localStorage.setItem(TK,JSON.stringify({start:T.start,miles:T.miles,hwy:T.hwy,last:T.last}))}catch(e){}}
 function onPoint(c){
   $('tAcc').textContent='GPS accuracy ±'+Math.round(c.accuracy*3.281)+' ft';
   $('tMph').textContent=c.speed!=null&&c.speed>=0?Math.round(c.speed*2.237):'–';
   if(c.accuracy>50)return;
   const p={latitude:c.latitude,longitude:c.longitude,time:c.time||Date.now()};
-  if(T.last){const d=hav(T.last,p),hrs=Math.max((p.time-T.last.time)/36e5,1/3600);if(d<0.004)return;if(d/hrs<110)T.miles+=d;T.last=p}else T.last=p;
+  if(T.last){const d=hav(T.last,p),hrs=Math.max((p.time-T.last.time)/36e5,1/3600);if(d<0.004)return;if(d/hrs<110){T.miles+=d;if(d/hrs>=HWY_MPH)T.hwy+=d}T.last=p}else T.last=p;
   saveTrip();tripUI();
 }
 async function startWatch(){
@@ -684,28 +699,28 @@ async function startWatch(){
   }
   clearInterval(T.tick);T.tick=setInterval(tripUI,1000);tripUI();
 }
-$('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.last=null;saveTrip()}else T.last=null;startWatch()};
+$('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.hwy=0;T.last=null;saveTrip()}else T.last=null;startWatch()};
 function stopWatch(){
   if(T.watch!=null&&!TRIP)navigator.geolocation.clearWatch(T.watch)
   T.watch=null;clearInterval(T.tick);try{T.lock?.release()}catch(e){}T.lock=null;tripUI()
 }
 // Pick a running trip back up if the app was closed or reloaded mid-trip.
-if(!TRIP)try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.last=o.last||null;tripUI()}}catch(e){}
+if(!TRIP)try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.hwy=+o.hwy||0;T.last=o.last||null;tripUI()}}catch(e){}
 if(TRIP)$('gpsNote').innerHTML='Keeps counting with the screen off or while you use other apps. A notification shows while a trip runs. You can also have trips start by themselves when your phone connects to the van: see <a href="#setup">Setup → Auto-start with your car</a>.';
 /* native trips: the Android service records trips (also ones started by the car) and hands them over here */
 let importing=false;
 async function importTrips(){
   if(!TRIP||importing)return;importing=true;
   try{const r=await TRIP.takeTrips(),list=r?.trips||[];
-    for(const t of list)await put('trips',{id:uid(),start:t.start,end:t.end,miles:+(+t.miles).toFixed(2),auto:t.source==='auto'});
+    for(const t of list)await put('trips',{id:uid(),start:t.start,end:t.end,miles:+(+t.miles).toFixed(2),...(t.hwy!=null?{hwy:+(+t.hwy).toFixed(2)}:{}),auto:t.source==='auto'});
     if(list.length===1)toast('Trip saved: '+(+list[0].miles).toFixed(1)+' mi'+(list[0].source==='auto'?' (recorded automatically)':''));
     else if(list.length>1)toast(list.length+' trips saved, '+list.reduce((s,t)=>s+(+t.miles),0).toFixed(1)+' mi in total');
   }catch(e){}finally{importing=false}
 }
 function applyTrip(d){
   if(!d)return;
-  if(d.active){T.start=d.start;T.miles=+d.miles||0;T.watch='native';if(d.mph>=0)$('tMph').textContent=Math.round(d.mph);if(!T.tick)T.tick=setInterval(tripUI,1000)}
-  else{T.watch=null;T.start=0;T.miles=0;clearInterval(T.tick);T.tick=null}
+  if(d.active){T.start=d.start;T.miles=+d.miles||0;T.hwy=+d.hwy||0;T.watch='native';if(d.mph>=0)$('tMph').textContent=Math.round(d.mph);if(!T.tick)T.tick=setInterval(tripUI,1000)}
+  else{T.watch=null;T.start=0;T.miles=0;T.hwy=0;clearInterval(T.tick);T.tick=null}
   tripUI();if(d.pending)importTrips();
 }
 async function syncNative(){if(!TRIP)return;try{const st=await TRIP.status();applyTrip(st);renderCar(st);importTrips()}catch(e){}}
@@ -770,7 +785,7 @@ $('installBtn').onclick=async()=>{if(!deferred)return;deferred.prompt();await de
 if(!NATIVE&&'serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(NATIVE){$('installSec').hidden=true;$('askGo').removeAttribute('target')}
 $('tStop').onclick=async()=>{if(TRIP){await TRIP.stop().catch(()=>{});applyTrip({active:false});await importTrips();return}
-  const end=Date.now(),m=T.miles,s=T.start;stopWatch();T.start=0;T.miles=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
+  const end=Date.now(),m=T.miles,hw=T.hwy,s=T.start;stopWatch();T.start=0;T.miles=0;T.hwy=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2),hwy:+Math.min(hw,m).toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
 function gpsBlocked(){const n=$('gpsNote');n.textContent=TRIP?'Location permission is off for Delica MPG. Open Settings → Apps → Delica MPG → Permissions → Location and allow it, then try again.':'Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)';if(TRIP){const b=document.createElement('button');b.type='button';b.textContent='Open settings';b.style.marginTop='8px';b.onclick=()=>TRIP.openSettings();n.append(document.createElement('br'),b)}}
 function keepAwake(){try{navigator.wakeLock?.request('screen').then(l=>{T.lock=l;l.addEventListener?.('release',()=>{if(T.lock===l)T.lock=null})}).catch(()=>{})}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(T.watch!=null&&document.visibilityState==='visible'&&!T.lock)keepAwake()});
@@ -913,6 +928,8 @@ function vanContext(){
   L.push('About my van: '+desc());
   if(C.odo!=null)L.push('Current odometer: '+odoT(C.odo)+(U()==='km'?' (≈'+mi(C.odo*KM_MI)+' mi)':'')+'.');
   if(C.avg)L.push(`Fuel economy: ${C.avg.toFixed(1)} US MPG average over ${C.segs.length} full tank${C.segs.length>1?'s':''}; last tank ${C.last.toFixed(1)} MPG`+(C.segs.length>2?`; previous tanks ${C.segs.slice(-6,-1).map(x=>x.mpg.toFixed(1)).join(', ')}`:'')+'.');
+  const mixAll=driveMix(null,null),mixLast=C.segs.length?driveMix(C.segs[C.segs.length-1].from,C.segs[C.segs.length-1].date):null;
+  if(mixAll)L.push(`Driving mix from GPS trips: ${mixAll.pct}% highway (${HWY_MPH}+ mph) over ${mixAll.miles.toFixed(0)} tracked miles`+(mixLast?`; last tank ${mixLast.pct}% highway`:'')+'.');
   const items=S.items.map(it=>({it,s:svcStatus(it,C)})).filter(x=>x.s.state!=='unset').sort((a,b)=>rank(a)-rank(b));
   const due=items.filter(x=>x.s.state!=='ok');
   if(due.length)L.push('Maintenance due soon or overdue: '+due.map(x=>x.it.name+' ('+(x.s.leftMi!=null?(x.s.leftMi<0?mi(-x.s.leftMi)+' mi overdue':mi(x.s.leftMi)+' mi left'):(x.s.daysLeft<0?(-x.s.daysLeft)+' days overdue':x.s.daysLeft+' days left'))+')').join('; ')+'.');

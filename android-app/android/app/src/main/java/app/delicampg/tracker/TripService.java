@@ -43,11 +43,15 @@ public class TripService extends Service implements LocationListener {
     static final double MIN_STEP_MI = 0.004; // ~6.4 m: ignore GPS jitter while parked
     static final double MAX_MPH = 110; // ignore impossible jumps
     static final float MAX_ACCURACY_M = 50;
-    static final String VIA_BT = "bt", VIA_USB = "usb";
+    public static final String VIA_BT = "bt", VIA_USB = "usb", VIA_SCREEN = "screen";
+    /** Distance driven at this speed or faster counts as highway. Keep in step with HWY_MPH in index.html. */
+    static final double HWY_MPH = 45;
     static final long WATCH_MS = 15_000;
 
-    interface Listener { void onUpdate(JSONObject status); }
+    public interface Listener { void onUpdate(JSONObject status); }
     static volatile Listener listener;
+    /** The Android Auto screen, while it is showing. */
+    public static volatile Listener carListener;
     static volatile TripService running;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -61,7 +65,7 @@ public class TripService extends Service implements LocationListener {
     private boolean listening;
     private double lastMph = -1;
 
-    static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
+    public static SharedPreferences prefs(Context c) { return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE); }
 
     static double getD(SharedPreferences p, String k, double def) {
         try { return Double.parseDouble(p.getString(k, String.valueOf(def))); } catch (Exception e) { return def; }
@@ -78,12 +82,12 @@ public class TripService extends Service implements LocationListener {
     static void carOn(Context c) { carOn(c, VIA_BT); }
 
     /** The car connected (over Bluetooth or Android Auto by USB). Starts (or keeps) a trip if that kind of auto-start is on. */
-    static void carOn(Context c, String via) {
+    public static void carOn(Context c, String via) {
         SharedPreferences p = prefs(c);
         if (VIA_BT.equals(via)) p.edit().putBoolean("btIn", true).apply();
         TripService s = running;
         if (s != null) { s.handler.post(s::evaluateCar); }
-        if (!p.getBoolean(VIA_USB.equals(via) ? "usbStart" : "autoStart", false)) return;
+        if (!VIA_SCREEN.equals(via) && !p.getBoolean(VIA_USB.equals(via) ? "usbStart" : "autoStart", false)) return;
         if (s != null) return; // a trip is already running
         try {
             Intent i = new Intent(c, TripService.class).setAction(ACTION_CAR_ON).putExtra("via", via);
@@ -134,7 +138,7 @@ public class TripService extends Service implements LocationListener {
     }
 
     /** Ends the current trip (if any), saves it to the pending list and returns it. */
-    static synchronized JSONObject endTrip(Context c) {
+    public static synchronized JSONObject endTrip(Context c) {
         SharedPreferences p = prefs(c);
         if (!p.getBoolean("active", false)) return null;
         JSONObject t = new JSONObject();
@@ -143,6 +147,7 @@ public class TripService extends Service implements LocationListener {
             t.put("start", p.getLong("start", System.currentTimeMillis()));
             t.put("end", System.currentTimeMillis());
             t.put("miles", Math.round(miles * 100) / 100.0);
+            t.put("hwy", Math.round(Math.min(getD(p, "hwy", 0), miles) * 100) / 100.0);
             t.put("source", p.getString("source", "manual"));
             if (miles >= 0.05) {
                 JSONArray pending = new JSONArray(p.getString("pending", "[]"));
@@ -154,7 +159,7 @@ public class TripService extends Service implements LocationListener {
         }
         // Stopped while still on Android Auto (e.g. by hand at a fuel stop): don't restart until it disconnects.
         if (CarWatchJob.androidAuto(c)) p.edit().putBoolean("aaHold", true).apply();
-        p.edit().putBoolean("active", false).remove("miles").remove("lat").remove("lon").remove("time").remove("source").apply();
+        p.edit().putBoolean("active", false).remove("miles").remove("hwy").remove("lat").remove("lon").remove("time").remove("source").apply();
         notifyListener(c, -1);
         return t;
     }
@@ -167,13 +172,14 @@ public class TripService extends Service implements LocationListener {
         return a;
     }
 
-    static JSONObject status(Context c, double mph) {
+    public static JSONObject status(Context c, double mph) {
         SharedPreferences p = prefs(c);
         JSONObject o = new JSONObject();
         try {
             o.put("active", p.getBoolean("active", false));
             o.put("start", p.getLong("start", 0));
             o.put("miles", getD(p, "miles", 0));
+            o.put("hwy", getD(p, "hwy", 0));
             o.put("source", p.getString("source", ""));
             o.put("mph", mph);
             o.put("pending", new JSONArray(p.getString("pending", "[]")).length());
@@ -182,8 +188,11 @@ public class TripService extends Service implements LocationListener {
     }
 
     static void notifyListener(Context c, double mph) {
-        Listener l = listener;
-        if (l != null) l.onUpdate(status(c, mph));
+        Listener l = listener, cl = carListener;
+        if (l == null && cl == null) return;
+        JSONObject st = status(c, mph);
+        if (l != null) l.onUpdate(st);
+        if (cl != null) cl.onUpdate(st);
     }
 
     // ---- service ----
@@ -220,6 +229,7 @@ public class TripService extends Service implements LocationListener {
             p.edit().putBoolean("active", true)
                 .putLong("start", System.currentTimeMillis())
                 .putString("miles", "0")
+                .putString("hwy", "0")
                 .putString("source", ACTION_CAR_ON.equals(action) ? "auto" : "manual")
                 .remove("lat").remove("lon").remove("time")
                 .apply();
@@ -253,7 +263,10 @@ public class TripService extends Service implements LocationListener {
         SharedPreferences p = prefs(this);
         double miles = getD(p, "miles", 0);
         boolean auto = "auto".equals(p.getString("source", ""));
-        if (text == null) text = String.format(java.util.Locale.US, "%.1f mi so far%s", miles, auto ? " · started when the car connected" : "");
+        if (text == null) {
+            String mix = miles >= 0.1 ? String.format(java.util.Locale.US, " · %d%% highway", Math.round(100 * Math.min(1, getD(p, "hwy", 0) / miles))) : "";
+            text = String.format(java.util.Locale.US, "%.1f mi so far%s%s", miles, mix, auto ? " · ends when you leave the car" : "");
+        }
         int flags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
         if (open == null) open = new Intent(this, MainActivity.class);
@@ -318,9 +331,13 @@ public class TripService extends Service implements LocationListener {
         if (d < MIN_STEP_MI) { notifyListener(this, lastMph); return; }
         double hours = Math.max((time - p.getLong("time", time)) / 3.6e6, 1 / 3600.0);
         double miles = getD(p, "miles", 0);
-        double before = miles;
-        if (d / hours < MAX_MPH) miles += d;
-        p.edit().putString("miles", String.valueOf(miles))
+        double before = miles, hwy = getD(p, "hwy", 0);
+        double mph = d / hours;
+        if (mph < MAX_MPH) {
+            miles += d;
+            if (mph >= HWY_MPH) hwy += d;
+        }
+        p.edit().putString("miles", String.valueOf(miles)).putString("hwy", String.valueOf(hwy))
             .putString("lat", String.valueOf(l.getLatitude())).putString("lon", String.valueOf(l.getLongitude())).putLong("time", time).apply();
         if (Math.floor(miles * 10) != Math.floor(before * 10)) updateNotification();
         notifyListener(this, lastMph);

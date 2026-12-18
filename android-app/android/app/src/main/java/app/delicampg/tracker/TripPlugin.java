@@ -327,6 +327,17 @@ public class TripPlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** Fuel figures from the web app, shown on the Android Auto screen. */
+    @PluginMethod
+    public void setSummary(PluginCall call) {
+        prefs().edit()
+            .putString("sumAvg", call.getString("avgMpg", ""))
+            .putString("sumLast", call.getString("lastMpg", ""))
+            .putString("sumNext", call.getString("next", ""))
+            .apply();
+        call.resolve();
+    }
+
     /** Opens this app's page in Android Settings (permissions, battery). */
     @PluginMethod
     public void openSettings(PluginCall call) {
