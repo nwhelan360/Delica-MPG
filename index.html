@@ -209,7 +209,12 @@ dialog form{padding:20px;display:grid;gap:12px}
   <section class="view" id="v-service">
     <div class="row"><h2 class="grow" style="margin:0">Maintenance</h2>
       <button type="button" class="ghost sm" id="addPresets">Add common items</button>
-      <button type="button" class="pri" id="addItem">Add item</button></div>
+      <button type="button" class="ghost sm" id="addItem">Add item</button></div>
+    <div class="row">
+      <button type="button" class="sayBtn" id="svcVoice" data-voice-wrap><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Speak service record</span></button>
+      <button type="button" class="pri" id="addLog">Log a service</button>
+    </div>
+    <p class="note" data-voice-wrap style="margin-top:-6px">Try: “Oil change done at 137,000 km, $85 at Dave’s Garage” or “Rotated the tires yesterday, 136,900 km”.</p>
     <p class="note" id="svcNote">Intervals are in miles. The starter list is a cautious schedule for a 30-year-old turbo diesel 4WD — edit any item to match your manual or mechanic. “Due at” is shown as your odometer reading. Each item is due by miles, months, or whichever comes first. The estimated date uses your average miles per day.</p>
     <div class="svc" id="svcList"></div>
     <h2 style="margin-top:32px">Service history</h2>
@@ -278,7 +283,7 @@ dialog form{padding:20px;display:grid;gap:12px}
 
 <dialog id="dFill"><form method="dialog" id="fFill">
   <h3 id="dFillT">Log fill-up</h3>
-  <div class="say" data-voice-wrap><button type="button" class="sayBtn" id="vFill"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Say it</span></button><p class="note sayHint">Try: “136,630 km, 18.4 gallons, $72.50 at Shell”. Add “partial” if you didn’t fill to full.</p><p class="heard" aria-live="polite"></p></div>
+  <div class="say" data-voice-wrap><button type="button" class="sayBtn" id="vFill"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Say it</span></button><p class="note sayHint">Try: “136,630 km, 18.4 gallons, $72.50 at Shell”. Add “partial” if you didn’t fill to full, or “note …” for a note.</p><p class="heard" aria-live="polite"></p></div>
   <div class="f2">
     <label>Date<input id="fDate" type="date" required></label>
     <label>Odometer (<span class="u">km</span>)<input id="fOdo" type="number" inputmode="decimal" step="0.1" min="0" required></label>
@@ -311,7 +316,9 @@ dialog form{padding:20px;display:grid;gap:12px}
 
 <dialog id="dDone"><form method="dialog" id="fDone">
   <h3 id="dDoneT">Mark done</h3>
-  <div class="say" data-voice-wrap><button type="button" class="sayBtn" id="vDone"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Say it</span></button><p class="note sayHint">Try: “137,000 km, $85 at Dave’s Garage”.</p><p class="heard" aria-live="polite"></p></div>
+  <div class="say" data-voice-wrap><button type="button" class="sayBtn" id="vDone"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Say it</span></button><p class="note sayHint">Try: “Oil change, 137,000 km, $85 at Dave’s Garage”. Say “yesterday” or a date if it wasn’t today, and “note …” to add a note.</p><p class="heard" aria-live="polite"></p></div>
+  <label>Service<select id="dSvc" required></select></label>
+  <label id="dNameL" hidden>What was done<input id="dName" maxlength="60" placeholder="e.g. Replaced starter motor"></label>
   <div class="f2">
     <label>Date<input id="dDate" type="date" required></label>
     <label>Odometer (<span class="u">km</span>)<input id="dOdo" type="number" inputmode="decimal" min="0" step="1" required></label>
@@ -498,7 +505,7 @@ function renderSvc(items,C){
   const top=items.filter(x=>x.s.state!=='unset').slice(0,4);
   $('oSvc').innerHTML=top.length?top.map(x=>itemCard(x,false)).join(''):'<div class="empty">Add maintenance items to see what’s due.</div>';
   const h=[...S.svclog].sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.odo||0)-(a.odo||0));
-  $('histWrap').innerHTML=h.length?`<table class="stack"><thead><tr><th>Date</th><th>Service</th><th class="n">Odometer</th><th class="n">Cost</th><th>Shop / notes</th><th></th></tr></thead><tbody>${h.map(l=>`<tr><td>${esc(fmtD(l.date))}</td><td>${esc(l.name)}</td><td class="n">${esc(odoT(l.odo))}</td><td class="n">${l.cost!=null&&l.cost!==''?esc(money(l.cost)):''}</td><td>${esc([l.shop,l.note].filter(Boolean).join(' · '))}</td><td><div class="act"><button class="sm ghost" data-edit-log="${esc(l.id)}">Edit</button></div></td></tr>`).join('')}</tbody></table>`:'<p class="note">Services you mark done are listed here.</p>';
+  $('histWrap').innerHTML=h.length?'<div class="fills">'+h.map(l=>{const line=[l.odo!=null?odoT(l.odo):'',l.cost!=null&&l.cost!==''?money(l.cost):'',l.shop||''].filter(Boolean).join(' · ');return `<div class="fill" style="grid-template-columns:minmax(0,1fr) auto"><div><div class="fd">${esc(l.name)}</div><div class="meta">${esc(fmtD(l.date))}${line?' · '+esc(line):''}</div>${l.note?`<div class="meta">${esc(l.note)}</div>`:''}</div><button class="sm ghost" data-edit-log="${esc(l.id)}">Edit</button></div>`}).join('')+'</div>':'<p class="note">Services you log are listed here.</p>';
 }
 function renderTrips(){
   const t=[...S.trips].sort((a,b)=>b.start-a.start);
@@ -575,19 +582,30 @@ $('addPresets').onclick=async()=>{
 };
 
 let doneItem=null;
+function itemOptions(sel){
+  const its=[...S.items].sort((a,b)=>a.name.localeCompare(b.name));
+  $('dSvc').innerHTML='<option value="">Choose…</option>'+its.map(i=>`<option value="${esc(i.id)}">${esc(i.name)}</option>`).join('')+'<option value="__other">Other (not on the list)</option>';
+  $('dSvc').value=sel||'';nameToggle();
+}
+function nameToggle(){const o=$('dSvc').value==='__other';$('dNameL').hidden=!o;$('dName').required=o}
+$('dSvc').addEventListener('change',()=>{nameToggle();const it=S.items.find(i=>i.id===$('dSvc').value);$('dDoneT').textContent=(editing?'Edit: ':'Done: ')+(it?.name||'service')});
 function doneDlg(it,log){
-  doneItem=it;editing=log||null;const C=calc();
-  $('dDoneT').textContent=(log?'Edit: ':'Done: ')+(it?.name||'');
+  doneItem=it&&it.id?it:null;editing=log||null;const C=calc();
+  $('dDoneT').textContent=(log?'Edit: ':it?.name?'Done: ':'Log a service')+(it?.name||'');
+  itemOptions(doneItem?doneItem.id:(log||it?.name)?'__other':'');$('dName').value=doneItem?'':(log?.name||it?.name||'');
   $('dDate').value=log?.date||today();$('dOdo').value=log?.odo??(C.odo!=null?Math.round(C.odo):'');
   $('dCost').value=log?.cost??'';$('dShop').value=log?.shop||'';$('dNote').value=log?.note||'';$('dDel').hidden=!log;open($('dDone'));
 }
 $('fDone').addEventListener('submit',async e=>{
   e.preventDefault();
-  const o={id:editing?.id||uid(),itemId:doneItem?.id||editing?.itemId||null,name:doneItem?.name||editing?.name||'',date:$('dDate').value,odo:num($('dOdo').value),cost:num($('dCost').value),shop:$('dShop').value.trim(),note:$('dNote').value.trim()};
+  const sel=$('dSvc').value,pick=S.items.find(i=>i.id===sel);
+  if(!pick&&!(sel==='__other'&&$('dName').value.trim())){toast('Choose which service was done');return}
+  const prevItem=editing?.itemId;
+  const o={id:editing?.id||uid(),itemId:pick?.id||null,name:pick?pick.name:$('dName').value.trim(),date:$('dDate').value,odo:num($('dOdo').value),cost:num($('dCost').value),shop:$('dShop').value.trim(),note:$('dNote').value.trim()};
   $('dDone').close();await put('svclog',o);
-  const it=S.items.find(i=>i.id===o.itemId);
-  if(it){const logs=S.svclog.filter(l=>l.itemId===it.id).sort((a,b)=>(b.odo||0)-(a.odo||0)||(b.date||'').localeCompare(a.date||''));const l=logs[0];if(l&&(l.odo!==it.lastOdo||l.date!==it.lastDate))await put('items',{...it,lastOdo:l.odo,lastDate:l.date})}
-  toast('Logged');
+  for(const id of new Set([o.itemId,prevItem].filter(Boolean))){const it=S.items.find(i=>i.id===id);
+  if(it){const logs=S.svclog.filter(l=>l.itemId===it.id).sort((a,b)=>(b.odo||0)-(a.odo||0)||(b.date||'').localeCompare(a.date||''));const l=logs[0];if(l&&(l.odo!==it.lastOdo||l.date!==it.lastDate))await put('items',{...it,lastOdo:l.odo,lastDate:l.date})}}
+  toast('Logged'+(pick?' — '+pick.name+' countdown reset':''));
 });
 $('dDel').onclick=()=>{const id=editing.id;$('dDone').close();ask('Delete this service record?',()=>del('svclog',id))};
 
@@ -668,10 +686,29 @@ function wordsToDigits(t){
     let total=0,cur=0;for(const w of m.toLowerCase().split(/[\s-]+/)){if(w in NW)cur+=NW[w];else if(w==='hundred')cur*=100;else if(w==='thousand'){total+=(cur||1)*1000;cur=0}}
     return String(total+cur)});
 }
+const MON=['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+const ORD={first:1,second:2,third:3,fourth:4,fifth:5,sixth:6,seventh:7,eighth:8,ninth:9,tenth:10,eleventh:11,twelfth:12,thirteenth:13,fourteenth:14,fifteenth:15,sixteenth:16,seventeenth:17,eighteenth:18,nineteenth:19,twentieth:20,thirtieth:30};
+const DAYS=['sunday','monday','tuesday','wednesday','thursday','friday','saturday'];
+const ymd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const ago=n=>{const d=new Date();d.setDate(d.getDate()-n);return ymd(d)};
 function parseSpeech(raw){
-  let t=' '+wordsToDigits(raw.toLowerCase())+' ';
+  let low=raw.toLowerCase();
+  const out={};
+  // notes: everything after "note" / "notes"
+  const nm=raw.match(/\bnotes?\b[:,]?\s+(.+)$/i);
+  if(nm){out.note=nm[1].trim().replace(/^\w/,c=>c.toUpperCase());low=low.slice(0,nm.index)}
+  // "december twenty third" -> "december 23"
+  low=low.replace(new RegExp(`\\b(${MON.join('|')})([a-z]*)\\s+(?:(twenty|thirty)[\\s-]+)?(${Object.keys(ORD).join('|')})\\b`,'g'),(m,mo,rest,tens,o)=>mo+rest+' '+((tens==='twenty'?20:tens==='thirty'?30:0)+ORD[o]));
+  let t=' '+wordsToDigits(low)+' ';
   t=t.replace(/(\d),(?=\d{3}\b)/g,'$1').replace(/(\d)\s*(?:point|dot)\s*(\d)/g,'$1.$2');
-  const out={},take=(re,f)=>{const m=t.match(re);if(m){f(m);t=t.replace(m[0],' ')}return!!m};
+  const take=(re,f)=>{const m=t.match(re);if(m){f(m);t=t.replace(m[0],' ')}return!!m};
+  // date
+  take(/\b(?:on\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4})\b)?/,m=>{const now=new Date();let y=m[3]?+m[3]:now.getFullYear(),d=new Date(y,MON.indexOf(m[1]),+m[2]);if(!m[3]&&d>now)d=new Date(y-1,MON.indexOf(m[1]),+m[2]);if(d.getDate()===+m[2])out.date=ymd(d)})||
+  take(/\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/,m=>{const now=new Date();let d=new Date(now.getFullYear(),MON.indexOf(m[2]),+m[1]);if(d>now)d.setFullYear(d.getFullYear()-1);out.date=ymd(d)})||
+  take(/\byesterday\b/,()=>out.date=ago(1))||take(/\btoday\b|\bthis morning\b/,()=>out.date=ago(0))||
+  take(/\b(\d{1,3})\s+(day|week|month)s?\s+ago\b/,m=>out.date=ago(+m[1]*({day:1,week:7,month:30}[m[2]])))||
+  take(/\blast week\b/,()=>out.date=ago(7))||
+  take(new RegExp(`\\b(?:last|on|this past)\\s+(${DAYS.join('|')})\\b`),m=>{const want=DAYS.indexOf(m[1]),now=new Date();let n=(now.getDay()-want+7)%7||7;out.date=ago(n)});
   // cost
   take(/\$\s*(\d+(?:\.\d{1,2})?)/,m=>out.cost=+m[1])||
   take(/(\d+(?:\.\d+)?)\s*(?:dollars?|bucks)(?:\s*(?:and\s*)?(\d{1,2})(?:\s*cents?)?)?/,m=>out.cost=+m[1]+(m[2]?+m[2]/100:0));
@@ -682,10 +719,10 @@ function parseSpeech(raw){
   take(/(?:odometer|odo|mileage|reading|reads)\D{0,15}(\d{3,7}(?:\.\d)?)/,m=>out.odo=+m[1]);
   if(out.cost==null)take(/\b(?:paid|cost|total|price|for)\b\D{0,10}(\d+(?:\.\d{1,2})?)/,m=>out.cost=+m[1]);
   // partial / full
-  if(/\b(partial|not full|half tank|top(?:ped)? (?:it )?up|didn'?t fill)\b/.test(raw.toLowerCase()))out.full=false;
-  else if(/\b(full|filled (?:it )?up|fill(?:ed)? to the top)\b/.test(raw.toLowerCase()))out.full=true;
+  if(/\b(partial|not full|half tank|top(?:ped)? (?:it )?up|didn'?t fill)\b/.test(low))out.full=false;
+  else if(/\b(full|filled (?:it )?up|fill(?:ed)? to the top)\b/.test(low))out.full=true;
   // place: "at Shell", "from Petro-Canada"
-  const pm=(' '+raw+' ').match(/\b(?:at|from)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9'’&.\- ]{1,30}?)(?=\s*(?:[,.]|$|\s\d|\s(?:for|and|odometer|with|partial|full|it|i)\b))/i);
+  const pm=(' '+raw.slice(0,nm?nm.index:raw.length)+' ').match(/\b(?:at|from)\s+(?:the\s+)?([A-Za-z][A-Za-z0-9'’&.\- ]{1,30}?)(?=\s*(?:[,.]|$|\s\d|\s(?:for|and|odometer|with|partial|full|it|i)\b))/i);
   if(pm&&!/^(odometer|km|kilomet|mile|\d)/i.test(pm[1]))out.place=pm[1].trim().replace(/(^|[\s-])(\w)/g,(m,a,c)=>a+c.toUpperCase());
   // unlabeled numbers left over
   const left=(t.match(/\d+(?:\.\d+)?/g)||[]).map(Number);
@@ -703,8 +740,32 @@ function sayInto(btnId,map,after){
     after?.();
   });
 }
-sayInto('vFill',[['odo','fOdo','odometer'],['gal','fGal','gallons'],['cost','fCost','price'],['full','fFull','full/partial'],['place','fStation','station']],ppg);
-sayInto('vDone',[['odo','dOdo','odometer'],['cost','dCost','cost'],['place','dShop','shop']]);
+sayInto('vFill',[['date','fDate','date'],['odo','fOdo','odometer'],['gal','fGal','gallons'],['cost','fCost','price'],['full','fFull','full/partial'],['place','fStation','station'],['note','fNote','note']],ppg);
+const ALIAS=[[/transfer/,'Transfer case oil'],[/\bdiffs?\b|differential/,'Front & rear diff oil'],[/transmission|gearbox|\batf\b/,'Transmission fluid'],[/brake fluid/,'Brake fluid'],[/brakes?\b|pads|rotors/,'Brake inspection'],[/water separator|sediment|drain(?:ed)? (?:the )?(?:water|separator)/,'Drain fuel water separator'],[/fuel filter/,'Fuel filter'],[/air filter|air cleaner/,'Engine air filter'],[/coolant|antifreeze|radiator/,'Coolant flush'],[/valves?\b|tappet/,'Valve clearance check'],[/belts?\b/,'Drive belts inspect'],[/glow|batter/,'Glow plugs & batteries check'],[/grease|u-?joints?|prop ?shafts?|drive ?shafts?/,'Grease propshafts & U-joints'],[/tires?\b|tyres?\b|rotat/,'Tire rotation'],[/\boil\b/,'Engine oil & filter']];
+function matchItems(text){
+  const low=text.toLowerCase();
+  const hits=[];for(const[re,name]of ALIAS){const m=low.match(re);if(m){const it=S.items.find(i=>i.name===name);if(it&&!hits.some(h=>h.it===it))hits.push({it,at:m.index})}}
+  // "diff oil" / "transfer case oil" shouldn't also count as an engine oil change
+  const eng=hits.findIndex(h=>h.it.name==='Engine oil & filter');
+  if(eng>=0&&hits.length>1&&!/engine oil|oil change|change(?:d)? the oil|oil and filter|oil & filter/.test(low))hits.splice(eng,1);
+  hits.sort((a,b)=>a.at-b.at);const found=hits.map(h=>h.it);
+  // custom items: overlap of name words
+  let best=null,bs=0;for(const it of S.items){if(found.includes(it))continue;const w=it.name.toLowerCase().split(/[^a-z]+/).filter(x=>x.length>=4&&!['check','inspect','change','flush','oil','fluid'].includes(x));const sc=w.filter(x=>low.includes(x)).length;if(sc>bs){bs=sc;best=it}}
+  if(best&&!found.length)found.push(best);
+  return found;
+}
+{
+  const btn=$('vDone'),heard=btn.closest('.say').querySelector('.heard');
+  btn.onclick=()=>listen(btn,t=>{heard.textContent='“'+t+'”'},t=>{
+    const p=parseSpeech(t),got=fillFrom(p,[['date','dDate','date'],['odo','dOdo','odometer'],['cost','dCost','cost'],['place','dShop','shop'],['note','dNote','note']]);
+    const its=matchItems(t);let extra='';
+    if(its.length){$('dSvc').value=its[0].id;$('dSvc').dispatchEvent(new Event('change'));got.unshift(its[0].name);if(its.length>1)extra=' Also heard '+its.slice(1).map(i=>i.name).join(', ')+' — log that as a separate record.'}
+    else if(!$('dSvc').value&&!doneItem)extra=' Pick the service from the list.';
+    heard.textContent='“'+t+'”'+(got.length?' — filled in '+got.join(', ')+'.':' — couldn’t pick out any values.')+extra+' Check it, then Save.';
+  });
+}
+$('addLog').onclick=()=>doneDlg(null);
+$('svcVoice').onclick=()=>{doneDlg(null);setTimeout(()=>$('vDone').click(),150)};
 sayInto('vOdo',[['odo','oOdo','odometer']]);
 $('hVoice').onclick=()=>{fillDlg();setTimeout(()=>$('vFill').click(),150)};
 // mic buttons for dictating into text boxes
