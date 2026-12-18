@@ -281,13 +281,14 @@ dialog form{padding:20px;display:grid;gap:12px}
       <h2 style="margin-top:32px">Auto-start with your car</h2>
       <p class="note" id="carState"></p>
       <div class="banner" id="carWarn" hidden></div>
-      <label class="chk" id="carAutoL" hidden><input type="checkbox" id="carAuto"> Start trips automatically when the car connects</label>
+      <label class="chk"><input type="checkbox" id="carUsb"> Start trips when Android Auto connects by USB cable</label>
+      <label class="chk" id="carAutoL" hidden><input type="checkbox" id="carAuto"> Start trips when the car’s Bluetooth connects</label>
       <div class="row" style="margin-top:10px">
         <button type="button" class="pri" id="carLink">Link your car</button>
         <button type="button" id="carUnlink" hidden>Unlink</button>
         <button type="button" class="ghost" id="carSettings">Phone settings</button>
       </div>
-      <p class="note">Works with Android Auto, since it connects over the car’s Bluetooth. On Samsung, also set Phone settings → Battery → <b>Unrestricted</b> so the phone doesn’t stop trips on long drives.</p>
+      <p class="note">With a USB cable, the app checks for Android Auto whenever the phone starts charging, so a trip usually starts within a minute of Android Auto coming up. A trip only ends once the phone has lost <i>both</i> the cable and the car’s Bluetooth for 90 seconds, so a Bluetooth dropout won’t cut it short. Linking the car’s Bluetooth as well is a good backup. On Samsung, set Phone settings → Battery → <b>Unrestricted</b>.</p>
     </div>
     <div id="installSec">
     <h2 style="margin-top:32px">Android app</h2>
@@ -710,14 +711,19 @@ function applyTrip(d){
 async function syncNative(){if(!TRIP)return;try{const st=await TRIP.status();applyTrip(st);renderCar(st);importTrips()}catch(e){}}
 function renderCar(st){
   const box=$('carSec');if(!TRIP||!st){box.hidden=true;return}box.hidden=false;
-  const warn=[];
-  if(!st.canLink){$('carState').textContent='Linking a car needs Android 13 or newer.';$('carLink').hidden=$('carUnlink').hidden=$('carAutoL').hidden=true;return}
-  if(st.carLinked){$('carState').innerHTML='Linked to <b></b>. Trips start when your phone connects to it and end about 90 seconds after it disconnects.';$('carState').querySelector('b').textContent=st.carName||'your car'}
-  else $('carState').textContent='Not linked yet. Your phone needs to be paired with the van’s stereo (it doesn’t have to be in the van right now).';
-  $('carLink').textContent=st.carLinked?'Link a different car':'Link your car';
-  $('carUnlink').hidden=$('carAutoL').hidden=!st.carLinked;$('carAuto').checked=!!st.autoStart;
-  if(st.carLinked&&st.background!=='granted')warn.push('Location is only allowed while the app is open, so trips can’t record when they start by themselves. Tap “Phone settings” → Permissions → Location → <b>Allow all the time</b>.');
-  if(st.carLinked&&st.notifications!=='granted')warn.push('Notifications are off, so you won’t see when a trip is running. Turn them on in Phone settings → Notifications.');
+  const warn=[],aa=st.androidAuto?' <b>Android Auto is connected right now.</b>':'';
+  $('carUsb').checked=!!st.usbStart;
+  if(!st.canLink){$('carState').innerHTML='Linking the car’s Bluetooth needs Android 13 or newer, but USB auto-start works.'+aa;$('carLink').hidden=$('carUnlink').hidden=$('carAutoL').hidden=true}
+  else{
+    if(st.carLinked){$('carState').innerHTML='Bluetooth linked to <b></b>.'+aa;$('carState').querySelector('b').textContent=st.carName||'your car'}
+    else $('carState').innerHTML='Car Bluetooth not linked. Your phone needs to be paired with the van’s stereo to link it (it doesn’t have to be in the van right now).'+aa;
+    $('carLink').hidden=false;$('carLink').textContent=st.carLinked?'Link a different car':'Link car Bluetooth';
+    $('carUnlink').hidden=$('carAutoL').hidden=!st.carLinked;$('carAuto').checked=!!st.autoStart;
+  }
+  const on=st.usbStart||(st.carLinked&&st.autoStart);
+  if(on&&st.background!=='granted')warn.push('Location is only allowed while the app is open, so trips can’t record when they start by themselves. Tap “Phone settings” → Permissions → Location → <b>Allow all the time</b>.');
+  if(on&&st.notifications!=='granted')warn.push('Notifications are off, so you won’t see when a trip is running. Turn them on in Phone settings → Notifications.');
+  if(st.usbStart&&st.unrestricted===false)warn.push('Battery use is set to Optimized, so Android may block trips from starting by themselves on USB. Tap “Phone settings” → Battery → <b>Unrestricted</b>.');
   $('carWarn').innerHTML=warn.map(w=>'<p>'+w+'</p>').join('');$('carWarn').hidden=!warn.length;
 }
 if(TRIP){
@@ -737,7 +743,11 @@ if(TRIP){
     catch(err){if(err?.code!=='CANCELLED')toast(err?.message||String(err))}
     syncNative();
   };
-  $('carUnlink').onclick=()=>ask('Unlink your car? Trips will no longer start by themselves.',async()=>{await TRIP.unlinkCar();syncNative();toast('Car unlinked')},'Unlink');
+  $('carUnlink').onclick=()=>ask('Unlink the car’s Bluetooth? Trips will no longer start when it connects.',async()=>{await TRIP.unlinkCar();syncNative();toast('Car unlinked')},'Unlink');
+  $('carUsb').onchange=async e=>{const on=e.target.checked;
+    try{await TRIP.setUsbStart({on});toast(on?'Trips will start when Android Auto connects by USB':'USB auto-start off')}
+    catch(err){toast(err?.message||String(err))}
+    syncNative()};
   $('carAuto').onchange=async e=>{await TRIP.setAutoStart({on:e.target.checked});syncNative()};
   $('carSettings').onclick=()=>TRIP.openSettings();
   syncNative();

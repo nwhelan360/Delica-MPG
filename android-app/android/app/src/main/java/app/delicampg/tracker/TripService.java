@@ -43,6 +43,8 @@ public class TripService extends Service implements LocationListener {
     static final double MIN_STEP_MI = 0.004; // ~6.4 m: ignore GPS jitter while parked
     static final double MAX_MPH = 110; // ignore impossible jumps
     static final float MAX_ACCURACY_M = 50;
+    static final String VIA_BT = "bt", VIA_USB = "usb";
+    static final long WATCH_MS = 15_000;
 
     interface Listener { void onUpdate(JSONObject status); }
     static volatile Listener listener;
@@ -50,6 +52,11 @@ public class TripService extends Service implements LocationListener {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable autoStop = () -> { Log.i(TAG, "car stayed disconnected; ending trip"); endAndStop(); };
+    private boolean graceRunning;
+    /** While an automatic trip runs, re-checks every few seconds whether the phone is still connected to the car. */
+    private final Runnable watch = new Runnable() {
+        @Override public void run() { evaluateCar(); handler.postDelayed(this, WATCH_MS); }
+    };
     private LocationManager locationManager;
     private boolean listening;
     private double lastMph = -1;
@@ -67,31 +74,62 @@ public class TripService extends Service implements LocationListener {
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
     }
 
-    /** The car connected. Starts (or keeps) a trip if auto-start is on. */
-    static void carOn(Context c) {
+    /** The car's Bluetooth connected. */
+    static void carOn(Context c) { carOn(c, VIA_BT); }
+
+    /** The car connected (over Bluetooth or Android Auto by USB). Starts (or keeps) a trip if that kind of auto-start is on. */
+    static void carOn(Context c, String via) {
         SharedPreferences p = prefs(c);
-        if (!p.getBoolean("autoStart", false)) return;
+        if (VIA_BT.equals(via)) p.edit().putBoolean("btIn", true).apply();
         TripService s = running;
-        if (s != null) { s.handler.removeCallbacks(s.autoStop); s.updateNotification(); return; }
+        if (s != null) { s.handler.post(s::evaluateCar); }
+        if (!p.getBoolean(VIA_USB.equals(via) ? "usbStart" : "autoStart", false)) return;
+        if (s != null) return; // a trip is already running
         try {
-            Intent i = new Intent(c, TripService.class).setAction(ACTION_CAR_ON);
+            Intent i = new Intent(c, TripService.class).setAction(ACTION_CAR_ON).putExtra("via", via);
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
         } catch (Exception e) {
             Log.w(TAG, "could not start the trip service from the background", e);
         }
     }
 
-    /** The car disconnected. Ends an automatic trip after a grace period. */
+    /** The car's Bluetooth disconnected. An automatic trip ends only once nothing connects the phone to the car. */
     static void carOff(Context c) {
         SharedPreferences p = prefs(c);
+        p.edit().putBoolean("btIn", false).apply();
         if (!p.getBoolean("active", false) || !"auto".equals(p.getString("source", ""))) return;
         TripService s = running;
-        if (s != null) {
-            s.handler.removeCallbacks(s.autoStop);
-            s.handler.postDelayed(s.autoStop, CAR_OFF_GRACE_MS);
-            s.updateNotification("Car disconnected. Ending the trip in 90 seconds unless it reconnects.");
-        } else {
-            endTrip(c); // service is gone; save what was recorded
+        if (s != null) s.handler.post(s::evaluateCar);
+        else if (!inCar(c)) endTrip(c); // service is gone; save what was recorded
+    }
+
+    /** Android Auto said something changed; re-check right away instead of waiting for the next look. */
+    static void carSignalsChanged() {
+        TripService s = running;
+        if (s != null) s.handler.post(s::evaluateCar);
+    }
+
+    /** Is anything still connecting the phone to the car: its Bluetooth, Android Auto, or (with USB start on) the car's charging cable? */
+    static boolean inCar(Context c) {
+        SharedPreferences p = prefs(c);
+        if (p.getBoolean("btIn", false)) return true;
+        if (CarWatchJob.androidAuto(c)) return true;
+        return p.getBoolean("usbStart", false) && CarWatchJob.pluggedIn(c);
+    }
+
+    /** For automatic trips: start the 90-second countdown when the car is gone, cancel it when it's back. */
+    void evaluateCar() {
+        SharedPreferences p = prefs(this);
+        if (!p.getBoolean("active", false) || !"auto".equals(p.getString("source", ""))) return;
+        boolean in = inCar(this);
+        if (in && graceRunning) {
+            handler.removeCallbacks(autoStop);
+            graceRunning = false;
+            updateNotification();
+        } else if (!in && !graceRunning) {
+            handler.postDelayed(autoStop, CAR_OFF_GRACE_MS);
+            graceRunning = true;
+            updateNotification("Car disconnected. Ending the trip in 90 seconds unless it reconnects.");
         }
     }
 
@@ -114,6 +152,8 @@ public class TripService extends Service implements LocationListener {
         } catch (JSONException e) {
             Log.w(TAG, "could not save trip", e);
         }
+        // Stopped while still on Android Auto (e.g. by hand at a fuel stop): don't restart until it disconnects.
+        if (CarWatchJob.androidAuto(c)) p.edit().putBoolean("aaHold", true).apply();
         p.edit().putBoolean("active", false).remove("miles").remove("lat").remove("lon").remove("time").remove("source").apply();
         notifyListener(c, -1);
         return t;
@@ -174,7 +214,6 @@ public class TripService extends Service implements LocationListener {
             carOff(this);
             return START_STICKY;
         }
-        if (ACTION_CAR_ON.equals(action)) handler.removeCallbacks(autoStop);
 
         if (!p.getBoolean("active", false)) {
             if (action == null) { stopSelf(); return START_NOT_STICKY; } // restarted with nothing to do
@@ -192,6 +231,8 @@ public class TripService extends Service implements LocationListener {
             return START_NOT_STICKY;
         }
         startLocation();
+        handler.removeCallbacks(watch);
+        if ("auto".equals(p.getString("source", ""))) handler.post(watch);
         notifyListener(this, lastMph);
         return START_STICKY;
     }
@@ -254,6 +295,8 @@ public class TripService extends Service implements LocationListener {
 
     private void endAndStop() {
         handler.removeCallbacks(autoStop);
+        handler.removeCallbacks(watch);
+        graceRunning = false;
         endTrip(this);
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_REMOVE); else stopForeground(true);
         stopSelf();
@@ -297,6 +340,7 @@ public class TripService extends Service implements LocationListener {
     @Override
     public void onDestroy() {
         handler.removeCallbacks(autoStop);
+        handler.removeCallbacks(watch);
         if (listening && locationManager != null) locationManager.removeUpdates(this);
         listening = false;
         if (running == this) running = null;

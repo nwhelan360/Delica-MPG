@@ -17,6 +17,7 @@ import android.content.SharedPreferences;
 import android.net.MacAddress;
 import android.net.Uri;
 import android.os.Build;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.util.Log;
 import androidx.annotation.NonNull;
@@ -55,6 +56,7 @@ public class TripPlugin extends Plugin {
         TripService.listener = s -> {
             try { notifyListeners("update", JSObject.fromJSONObject(s)); } catch (JSONException ignored) {}
         };
+        CarWatchJob.schedule(getContext());
     }
 
     private SharedPreferences prefs() { return TripService.prefs(getContext()); }
@@ -78,6 +80,10 @@ public class TripPlugin extends Plugin {
             o.put("carLinked", p.contains("carMac"));
             o.put("autoStart", p.getBoolean("autoStart", false));
             o.put("canLink", Build.VERSION.SDK_INT >= 33);
+            o.put("usbStart", p.getBoolean("usbStart", false));
+            o.put("androidAuto", CarWatchJob.androidAuto(getContext()));
+            PowerManager pm = getContext().getSystemService(PowerManager.class);
+            o.put("unrestricted", pm != null && pm.isIgnoringBatteryOptimizations(getContext().getPackageName()));
             o.put("location", state("location"));
             o.put("background", state("background"));
             o.put("bluetooth", state("bluetooth"));
@@ -201,6 +207,7 @@ public class TripPlugin extends Plugin {
         }
         if (!granted("background") && !d.has("_bg")) { d.put("_bg", true); requestPermissionForAlias("background", call, "linkStep"); return; }
         if (Build.VERSION.SDK_INT >= 33 && !granted("notifications") && !d.has("_n")) { d.put("_n", true); requestPermissionForAlias("notifications", call, "linkStep"); return; }
+        if (d.has("_usb")) { enableUsb(call); return; }
         if (!granted("bluetooth") && !d.has("_bt")) { d.put("_bt", true); requestPermissionForAlias("bluetooth", call, "linkStep"); return; }
         if (Build.VERSION.SDK_INT >= 33) associate(call);
     }
@@ -296,6 +303,28 @@ public class TripPlugin extends Plugin {
     public void setAutoStart(PluginCall call) {
         prefs().edit().putBoolean("autoStart", Boolean.TRUE.equals(call.getBoolean("on", true))).apply();
         call.resolve();
+    }
+
+    /** Turns starting trips on Android Auto by USB on or off. Turning it on asks for the permissions it needs. */
+    @PluginMethod
+    public void setUsbStart(PluginCall call) {
+        if (!Boolean.TRUE.equals(call.getBoolean("on", true))) {
+            prefs().edit().putBoolean("usbStart", false).apply();
+            CarWatchJob.schedule(getContext());
+            call.resolve();
+            return;
+        }
+        call.getData().put("_usb", true);
+        linkStep(call);
+    }
+
+    private void enableUsb(PluginCall call) {
+        prefs().edit().putBoolean("usbStart", true).remove("aaHold").apply();
+        CarWatchJob.schedule(getContext());
+        CarWatchJob.check(getContext()); // already plugged in to the car? start now
+        JSObject r = new JSObject();
+        r.put("background", state("background"));
+        call.resolve(r);
     }
 
     /** Opens this app's page in Android Settings (permissions, battery). */
