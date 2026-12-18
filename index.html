@@ -275,9 +275,14 @@ dialog form{padding:20px;display:grid;gap:12px}
       <input type="file" id="bkFile" accept=".json,application/json" hidden>
     </div>
     <p class="note" id="bkInfo"></p>
+    <div id="installSec">
+    <h2 style="margin-top:32px">Android app</h2>
+    <p class="note">The Android app is the same app, plus a trip meter that keeps running with the screen off. Your log doesn’t move over by itself: save a backup here first, then use “Restore from backup” in the Android app.</p>
+    <a class="btn pri" href="https://github.com/nwhelan360/Delica-MPG/releases/latest/download/delica-mpg.apk">Download Android app</a>
     <h2 style="margin-top:32px">Install on your phone</h2>
     <p class="note"><b>Chrome:</b> tap the ⋮ menu, then “Add to Home screen” → “Install”.<br><b>Samsung Internet:</b> tap the ☰ menu, then “Add page to” → “Home screen”.<br><b>iPhone (Safari):</b> tap Share, then “Add to Home Screen”.</p>
     <button type="button" id="installBtn" hidden>Install app</button>
+    </div>
   </section>
 </main>
 
@@ -348,6 +353,11 @@ dialog form{padding:20px;display:grid;gap:12px}
 <script>
 {
 const $=i=>document.getElementById(i);
+// Running inside the Android app (Capacitor)? Then use native GPS, speech, sharing and clipboard.
+const NATIVE=!!window.Capacitor?.isNativePlatform?.();
+const plug=n=>{try{return NATIVE&&window.Capacitor.registerPlugin?window.Capacitor.registerPlugin(n):null}catch(e){return null}};
+const BG=plug('BackgroundGeolocation'),SPEECH=plug('SpeechRecognition'),SHARE=plug('Share'),FS=plug('Filesystem'),CLIP=plug('Clipboard'),NOTIF=plug('LocalNotifications');
+async function copyText(t){if(CLIP)return CLIP.write({string:t});return navigator.clipboard.writeText(t)}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const pad=n=>String(n).padStart(2,'0');
@@ -617,31 +627,56 @@ $('setupForm').addEventListener('submit',e=>{e.preventDefault();document.activeE
 $('copyFuel').onclick=async()=>{
   const C=calc(),rows=[['Date','Odometer ('+U()+')','Gallons','Paid','Per gallon','Full','MPG','Station','Notes'],...[...S.fills].sort((a,b)=>a.odo-b.odo).map(f=>[f.date,f.odo,f.gal,f.cost??'',f.gal&&f.cost?(f.cost/f.gal).toFixed(3):'',f.full?'yes':'no',C.mpg[f.id]?C.mpg[f.id].toFixed(2):'',f.station||'',f.note||''])];
   const csv=rows.map(r=>r.map(v=>{v=String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v}).join(',')).join('\n');
-  try{await navigator.clipboard.writeText(csv);toast('Copied — paste into a spreadsheet')}catch(err){toast('Copy was blocked here')}
+  try{await copyText(csv);toast('Copied — paste into a spreadsheet')}catch(err){toast('Copy was blocked here')}
 };
 
 let tt;function toast(t){const el=$('toast');el.textContent=t;el.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('on'),2600)}
 
 /* ---------- GPS trip meter ---------- */
+// In the browser this only runs while the app is on screen. In the Android app it runs as a
+// background service with a notification, so it keeps counting with the screen off.
 const T={watch:null,start:0,miles:0,last:null,tick:null,lock:null};
+const TK=LK+'.trip';
 const hav=(a,b)=>{const R=3958.8,r=x=>x*Math.PI/180,dLa=r(b.latitude-a.latitude),dLo=r(b.longitude-a.longitude),h=Math.sin(dLa/2)**2+Math.cos(r(a.latitude))*Math.cos(r(b.latitude))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
-function tripUI(){ $('tMi').textContent=T.miles.toFixed(1);$('tTime').textContent=T.start?dur(Date.now()-T.start):'0:00';$('tStart').disabled=T.watch!=null;$('tStop').disabled=T.watch==null}
-$('tStart').onclick=async()=>{
-  if(!('geolocation' in navigator)){gpsBlocked();return}
-  T.start=Date.now();T.miles=0;T.last=null;
-  keepAwake();
-  T.watch=navigator.geolocation.watchPosition(p=>{
-    const c=p.coords;$('tAcc').textContent='GPS accuracy ±'+Math.round(c.accuracy*3.281)+' ft';
-    $('tMph').textContent=c.speed!=null&&c.speed>=0?Math.round(c.speed*2.237):'–';
-    if(c.accuracy>50)return;
-    if(T.last){const d=hav(T.last,c);if(d>0.004&&d<2){T.miles+=d;T.last=c}}else T.last=c;
-    tripUI();
-  },err=>{if(err.code===1){stopWatch();gpsBlocked()}else $('tAcc').textContent='Waiting for GPS signal…'},{enableHighAccuracy:true,maximumAge:0,timeout:30000});
-  T.tick=setInterval(tripUI,1000);tripUI();
-};
-function stopWatch(){if(T.watch!=null)navigator.geolocation.clearWatch(T.watch);T.watch=null;clearInterval(T.tick);try{T.lock?.release()}catch(e){}T.lock=null;tripUI()}
+function tripUI(){ $('tMi').textContent=T.miles.toFixed(1);$('tTime').textContent=T.start?dur(Date.now()-T.start):'0:00';$('tStart').disabled=T.watch!=null;$('tStop').disabled=T.watch==null;$('tStart').textContent=T.start&&T.watch==null?'Resume trip':'Start trip'}
+function saveTrip(){try{localStorage.setItem(TK,JSON.stringify({start:T.start,miles:T.miles,last:T.last}))}catch(e){}}
+function onPoint(c){
+  $('tAcc').textContent='GPS accuracy ±'+Math.round(c.accuracy*3.281)+' ft';
+  $('tMph').textContent=c.speed!=null&&c.speed>=0?Math.round(c.speed*2.237):'–';
+  if(c.accuracy>50)return;
+  const p={latitude:c.latitude,longitude:c.longitude,time:c.time||Date.now()};
+  if(T.last){const d=hav(T.last,p),hrs=Math.max((p.time-T.last.time)/36e5,1/3600);if(d<0.004)return;if(d/hrs<110)T.miles+=d;T.last=p}else T.last=p;
+  saveTrip();tripUI();
+}
+async function startWatch(){
+  if(BG){
+    T.watch='starting';tripUI();
+    try{await NOTIF?.requestPermissions()}catch(e){}
+    try{
+      T.watch=await BG.addWatcher({backgroundTitle:'Delica MPG: trip running',backgroundMessage:'Counting miles. Open the app and tap Stop when you arrive.',requestPermissions:true,stale:false,distanceFilter:15},(loc,err)=>{
+        if(err){if(err.code==='NOT_AUTHORIZED'){stopWatch();gpsBlocked()}return}
+        if(loc)onPoint(loc);
+      });
+    }catch(e){T.watch=null;toast('Couldn’t start GPS: '+(e?.message||e))}
+  }else{
+    if(!('geolocation' in navigator)){gpsBlocked();return}
+    keepAwake();
+    T.watch=navigator.geolocation.watchPosition(p=>onPoint({...p.coords,latitude:p.coords.latitude,longitude:p.coords.longitude,accuracy:p.coords.accuracy,speed:p.coords.speed,time:p.timestamp}),
+      err=>{if(err.code===1){stopWatch();gpsBlocked()}else $('tAcc').textContent='Waiting for GPS signal…'},{enableHighAccuracy:true,maximumAge:0,timeout:30000});
+  }
+  clearInterval(T.tick);T.tick=setInterval(tripUI,1000);tripUI();
+}
+$('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.last=null;saveTrip()}else T.last=null;startWatch()};
+function stopWatch(){
+  if(T.watch!=null){if(BG){if(T.watch!=='starting')BG.removeWatcher({id:T.watch}).catch(()=>{})}else navigator.geolocation.clearWatch(T.watch)}
+  T.watch=null;clearInterval(T.tick);try{T.lock?.release()}catch(e){}T.lock=null;tripUI()
+}
+// Pick a running trip back up if the app was closed or reloaded mid-trip.
+try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.last=o.last||null;if(BG)startWatch();else tripUI()}}catch(e){}
+if(BG)$('gpsNote').innerHTML='Keeps counting with the screen off or while you use other apps. A notification shows while a trip runs.<br><b>On Samsung:</b> Settings → Apps → Delica MPG → Battery → <b>Unrestricted</b>, so the phone doesn’t stop it on long drives.';
 /* backup */
-$('bkSave').onclick=()=>{const blob=new Blob([JSON.stringify({app:'van-mpg',v:1,exported:new Date().toISOString(),fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,cfg:S.cfg},null,1)],{type:'application/json'}),name='van-mpg-backup-'+today()+'.json',file=new File([blob],name,{type:'application/json'});
+$('bkSave').onclick=async()=>{const blob=new Blob([JSON.stringify({app:'van-mpg',v:1,exported:new Date().toISOString(),fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,cfg:S.cfg},null,1)],{type:'application/json'}),name='van-mpg-backup-'+today()+'.json',file=new File([blob],name,{type:'application/json'});
+  if(FS&&SHARE){FS.writeFile({path:name,data:JSON.stringify(JSON.parse(await blob.text()),null,1),directory:'CACHE',encoding:'utf8'}).then(r=>SHARE.share({title:name,files:[r.uri]})).then(done).catch(e=>{if(!/cancel/i.test(e?.message||''))toast('Couldn’t share the backup: '+(e?.message||e))});return}
   if(navigator.canShare?.({files:[file]})){navigator.share({files:[file],title:name}).then(done).catch(e=>{if(e.name!=='AbortError')dl()})}else dl();
   function dl(){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);done()}
   function done(){try{localStorage.setItem(LK+'.backup',Date.now())}catch(e){}bkInfo();setStatus('')}};
@@ -654,18 +689,28 @@ bkInfo();
 /* install */
 let deferred=null;addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;$('installBtn').hidden=false});
 $('installBtn').onclick=async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice;deferred=null;$('installBtn').hidden=true};
-if('serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
-$('tStop').onclick=()=>{const end=Date.now(),m=T.miles,s=T.start;stopWatch();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
-function gpsBlocked(){const n=$('gpsNote');n.textContent='Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)'}
+if(!NATIVE&&'serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+if(NATIVE){$('installSec').hidden=true;$('askGo').removeAttribute('target')}
+$('tStop').onclick=()=>{const end=Date.now(),m=T.miles,s=T.start;stopWatch();T.start=0;T.miles=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
+function gpsBlocked(){const n=$('gpsNote');n.textContent=BG?'Location permission is off for Delica MPG. Open Settings → Apps → Delica MPG → Permissions → Location and allow it, then try again.':'Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)';if(BG){const b=document.createElement('button');b.type='button';b.textContent='Open settings';b.style.marginTop='8px';b.onclick=()=>BG.openSettings();n.append(document.createElement('br'),b)}}
 function keepAwake(){try{navigator.wakeLock?.request('screen').then(l=>{T.lock=l;l.addEventListener?.('release',()=>{if(T.lock===l)T.lock=null})}).catch(()=>{})}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(T.watch!=null&&document.visibilityState==='visible'&&!T.lock)keepAwake()});
 
 /* ---------- voice input ---------- */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-if(!SR)document.documentElement.classList.add('noVoice');
+if(!SR&&!SPEECH)document.documentElement.classList.add('noVoice');
 const MICSVG='<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 let rec=null,recBtn=null;
+async function listenNative(btn,onText,onDone){
+  if(rec){try{await SPEECH.stop()}catch(e){}return}
+  try{const p=await SPEECH.requestPermissions();if(p&&p.speechRecognition&&p.speechRecognition!=='granted'){toast('Allow the microphone for Delica MPG to use voice');return}}catch(e){}
+  rec={};recBtn=btn;btn.classList.add('on');btn.setAttribute('aria-pressed','true');
+  try{const r=await SPEECH.start({language:navigator.language||'en-US',maxResults:1,partialResults:false,popup:false});const t=r?.matches?.[0]||'';if(t){onText(t,true);onDone(t)}else toast('Didn’t hear anything — try again')}
+  catch(e){const m=String(e?.message||e);toast(/match|speech|timeout|7|6/i.test(m)?'Didn’t catch that — try again':'Voice error: '+m)}
+  finally{btn.classList.remove('on');btn.removeAttribute('aria-pressed');rec=null;recBtn=null}
+}
 function listen(btn,onText,onDone){
+  if(SPEECH)return listenNative(btn,onText,onDone);
   if(!SR){toast('Voice input isn’t available in this browser — use your keyboard’s mic key');return}
   if(rec){const same=recBtn===btn;rec.abort();if(same)return}
   const r=new SR();r.lang=navigator.language||'en-US';r.interimResults=true;r.maxAlternatives=1;r.continuous=false;
@@ -675,7 +720,7 @@ function listen(btn,onText,onDone){
   r.onend=()=>{btn.classList.remove('on');btn.removeAttribute('aria-pressed');if(rec===r){rec=null;recBtn=null}if(final)onDone(final)};
   try{r.start()}catch(e){btn.classList.remove('on');rec=null;toast('Couldn’t start the microphone')}
 }
-function stopListening(){if(rec)rec.abort()}
+function stopListening(){if(!rec)return;if(SPEECH)SPEECH.stop().catch(()=>{});else rec.abort()}
 document.addEventListener('close',stopListening,true);
 
 // "eighteen point four" -> "18.4", "one hundred thirty six thousand" -> "136000"
@@ -809,7 +854,7 @@ function remember(){const q=$('askQ').value.trim();if(!q)return;let h=[];try{h=J
 $('askQ').addEventListener('input',renderAsk);$('askCtx').addEventListener('change',renderAsk);
 $('askForm').addEventListener('submit',e=>e.preventDefault());
 $('askGo').addEventListener('click',e=>{if(!$('askQ').value.trim()){e.preventDefault();toast('Type a question first');$('askQ').focus();return}remember();setTimeout(renderAsk,300)});
-$('askCopy').onclick=async()=>{const t=askText();if(!t){toast('Type a question first');return}try{await navigator.clipboard.writeText(t);remember();renderAsk();toast('Copied — paste it into Claude')}catch(err){toast('Copy was blocked')}};
+$('askCopy').onclick=async()=>{const t=askText();if(!t){toast('Type a question first');return}try{await copyText(t);remember();renderAsk();toast('Copied — paste it into Claude')}catch(err){toast('Copy was blocked')}};
 $('askHist').addEventListener('click',e=>{const b=e.target.closest('[data-reask]');if(!b)return;let h=[];try{h=JSON.parse(localStorage.getItem(LK+'.asked')||'[]')}catch(err){}$('askQ').value=h[b.dataset.reask]?.q||'';renderAsk();scrollTo({top:0,behavior:'smooth'});$('askQ').focus()});
 
 /* ---------- routing ---------- */

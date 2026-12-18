@@ -1,0 +1,8 @@
+{
+  "appId": "app.delicampg.tracker",
+  "appName": "Delica MPG",
+  "webDir": "www",
+  "android": {
+    "useLegacyBridge": true
+  }
+}

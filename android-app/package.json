@@ -1,0 +1,23 @@
+{
+  "name": "delica-mpg-android",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Android wrapper for the Delica MPG web app (adds background GPS)",
+  "scripts": {
+    "build:web": "node build-web.mjs",
+    "sync": "npm run build:web && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor-community/background-geolocation": "2.0.0",
+    "@capacitor-community/speech-recognition": "9.0.0",
+    "@capacitor/android": "9.2.0",
+    "@capacitor/clipboard": "9.0.0",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/filesystem": "9.0.0",
+    "@capacitor/local-notifications": "9.0.0",
+    "@capacitor/share": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  }
+}
