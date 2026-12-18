@@ -17,8 +17,6 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    env:
-      HAS_KEY_SECRET: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -38,11 +36,13 @@ jobs:
           npm run build:web
           npx cap sync android
 
-      # Signing key: uses the ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD repository secrets if you add
-      # them; otherwise one is generated on the first build and kept in the Actions cache for later builds.
-      - name: Restore the signing key
-        id: keycache
-        if: env.HAS_KEY_SECRET != 'true'
+      # Signing key. Every build must use the same key so it can update the installed app.
+      # - If the DELICA_SIGNING_PASSPHRASE secret is set and android-app/signing.enc exists, the key is
+      #   decrypted from that file (it is encrypted with the passphrase; nothing readable is in the repo).
+      # - Otherwise the key comes from the Actions cache (made on the first build), and if the passphrase
+      #   secret is set, an encrypted copy is saved to the repo at the end so it can never expire.
+      - name: Restore the signing key from the cache
+        if: ${{ hashFiles('android-app/signing.enc') == '' }}
         uses: actions/cache@v4
         with:
           path: ~/signing
@@ -51,13 +51,13 @@ jobs:
       - name: Prepare the signing key
         shell: bash
         env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PASSPHRASE: ${{ secrets.DELICA_SIGNING_PASSPHRASE }}
         run: |
           mkdir -p ~/signing
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > ~/signing/release.keystore
-            echo "$KS_PASS" > ~/signing/pass
+          if [ -f android-app/signing.enc ]; then
+            [ -n "$PASSPHRASE" ] || { echo "::error::android-app/signing.enc exists but the DELICA_SIGNING_PASSPHRASE secret is missing"; exit 1; }
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in android-app/signing.enc -pass env:PASSPHRASE | tar -x -C ~/signing \
+              || { echo "::error::Could not unlock android-app/signing.enc. Check the DELICA_SIGNING_PASSPHRASE secret."; exit 1; }
           elif [ ! -f ~/signing/release.keystore ]; then
             openssl rand -hex 24 > ~/signing/pass
             keytool -genkeypair -keystore ~/signing/release.keystore -alias delica-mpg -keyalg RSA -keysize 2048 \
@@ -95,3 +95,18 @@ jobs:
             --title "Delica MPG for Android (build ${{ github.run_number }})" \
             --notes "Open this page on your phone and tap delica-mpg.apk to download, then open it to install or update. Direct link to the newest build: https://github.com/${{ github.repository }}/releases/latest/download/delica-mpg.apk" \
             --latest
+
+      - name: Save the encrypted signing key to the repo (once)
+        if: ${{ hashFiles('android-app/signing.enc') == '' }}
+        shell: bash
+        env:
+          PASSPHRASE: ${{ secrets.DELICA_SIGNING_PASSPHRASE }}
+        run: |
+          if [ -z "$PASSPHRASE" ]; then echo "No DELICA_SIGNING_PASSPHRASE secret yet; the key stays in the Actions cache."; exit 0; fi
+          if [ ${#PASSPHRASE} -lt 16 ]; then echo "::warning::DELICA_SIGNING_PASSPHRASE is shorter than 16 characters; not saving the key. Use a longer passphrase."; exit 0; fi
+          tar -C ~/signing -c release.keystore pass | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -out android-app/signing.enc -pass env:PASSPHRASE
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add android-app/signing.enc
+          git commit -m "Save the Android signing key, encrypted with the repository's passphrase secret"
+          git push
