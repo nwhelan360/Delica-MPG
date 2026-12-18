@@ -1,6 +1,10 @@
 package app.delicampg.tracker;
 
 import android.Manifest;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothClass;
+import android.bluetooth.BluetoothDevice;
+import android.bluetooth.BluetoothManager;
 import android.companion.AssociationInfo;
 import android.companion.AssociationRequest;
 import android.companion.BluetoothDeviceFilter;
@@ -28,6 +32,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 import java.util.Locale;
+import java.util.Set;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -133,6 +138,51 @@ public class TripPlugin extends Plugin {
 
     // ---- auto-start with the car ----
 
+    /** The Bluetooth devices already paired with the phone, with the names shown in Bluetooth settings. */
+    @PluginMethod
+    public void pairedDevices(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 31 && !granted("bluetooth")) { requestPermissionForAlias("bluetooth", call, "afterBluetoothForList"); return; }
+        listPaired(call);
+    }
+
+    @PermissionCallback
+    private void afterBluetoothForList(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 31 && !granted("bluetooth")) { call.reject("The Nearby devices permission is needed to see your car's Bluetooth", "NO_BLUETOOTH"); return; }
+        listPaired(call);
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void listPaired(PluginCall call) {
+        BluetoothManager bm = getContext().getSystemService(BluetoothManager.class);
+        BluetoothAdapter ad = bm == null ? null : bm.getAdapter();
+        if (ad == null) { call.reject("This phone has no Bluetooth", "NO_BT"); return; }
+        if (!ad.isEnabled()) { call.reject("Turn on Bluetooth first", "BT_OFF"); return; }
+        JSArray list = new JSArray();
+        try {
+            Set<BluetoothDevice> bonded = ad.getBondedDevices();
+            if (bonded != null) for (BluetoothDevice d : bonded) {
+                String name = null;
+                if (Build.VERSION.SDK_INT >= 30) name = d.getAlias();
+                if (name == null) name = d.getName();
+                BluetoothClass c = d.getBluetoothClass();
+                int dev = c == null ? 0 : c.getDeviceClass();
+                int major = c == null ? 0 : c.getMajorDeviceClass();
+                JSObject o = new JSObject();
+                o.put("address", d.getAddress());
+                o.put("name", name);
+                o.put("car", dev == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO || dev == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE);
+                o.put("audio", major == BluetoothClass.Device.Major.AUDIO_VIDEO);
+                list.put(o);
+            }
+        } catch (SecurityException e) {
+            call.reject("The Nearby devices permission is needed to see your car's Bluetooth", "NO_BLUETOOTH");
+            return;
+        }
+        JSObject r = new JSObject();
+        r.put("devices", list);
+        call.resolve(r);
+    }
+
     @PluginMethod
     public void linkCar(PluginCall call) {
         if (Build.VERSION.SDK_INT < 33) { call.reject("Linking a car needs Android 13 or newer", "UNSUPPORTED"); return; }
@@ -159,9 +209,13 @@ public class TripPlugin extends Plugin {
     private void associate(PluginCall call) {
         CompanionDeviceManager cdm = getContext().getSystemService(CompanionDeviceManager.class);
         if (cdm == null) { call.reject("This phone doesn't support linking devices", "UNSUPPORTED"); return; }
+        // With an address (picked from the paired list in the app) Android only asks to confirm that device.
+        String address = call.getString("address");
+        BluetoothDeviceFilter.Builder f = new BluetoothDeviceFilter.Builder();
+        if (address != null) f.setAddress(address);
         AssociationRequest req = new AssociationRequest.Builder()
-            .addDeviceFilter(new BluetoothDeviceFilter.Builder().build())
-            .setSingleDevice(false)
+            .addDeviceFilter(f.build())
+            .setSingleDevice(address != null)
             .build();
         cdm.associate(req, getContext().getMainExecutor(), new CompanionDeviceManager.Callback() {
             @Override
@@ -189,9 +243,11 @@ public class TripPlugin extends Plugin {
     @RequiresApi(33)
     private void saveCar(CompanionDeviceManager cdm, AssociationInfo info, PluginCall call) {
         MacAddress m = info.getDeviceMacAddress();
-        String mac = m == null ? null : m.toString().toUpperCase(Locale.US);
+        String mac = m == null ? call.getString("address") : m.toString();
+        if (mac != null) mac = mac.toUpperCase(Locale.US);
+        String picked = call.getString("name");
         CharSequence dn = info.getDisplayName();
-        String name = dn != null ? dn.toString() : (mac != null ? mac : "your car");
+        String name = picked != null ? picked : dn != null ? dn.toString() : (mac != null ? mac : "your car");
         SharedPreferences p = prefs();
         int old = p.getInt("assocId", -1);
         if (old != -1 && old != info.getId()) forget(cdm, old, p.getString("carMac", null));

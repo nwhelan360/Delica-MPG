@@ -72,6 +72,7 @@ section.view{display:none}section.view.on{display:block}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px}
 .row .grow{margin-right:auto}
 .note{font-size:14px;color:var(--mute)}
+.carList{display:grid;gap:8px}.carList button{display:block;width:100%;text-align:left;height:auto;padding:10px 14px;line-height:1.3}.carList small{display:block;font-weight:400;color:var(--mute);font-size:13px}
 #carWarn p{margin:0}#carWarn p+p{margin-top:8px}#carWarn{border-color:var(--warn)}
 .banner{padding:10px 14px;border-radius:10px;background:var(--card);border:1px solid var(--line);margin-bottom:16px;font-size:15px}
 .grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:28px}
@@ -354,6 +355,14 @@ dialog form{padding:20px;display:grid;gap:12px}
   <div class="say" data-voice-wrap><button type="button" class="sayBtn" id="vOdo"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><rect x="8.5" y="2.5" width="7" height="12" rx="3.5" fill="currentColor"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><span>Say it</span></button><p class="note sayHint">Try: “138,250”.</p><p class="heard" aria-live="polite"></p></div>
   <label>Current odometer (<span class="u">km</span>)<input id="oOdo" type="number" inputmode="decimal" min="0" step="1" required></label>
   <div class="dlgBtns"><button type="button" class="ghost" data-close>Cancel</button><button class="pri" type="submit">Save</button></div>
+</form></dialog>
+
+<dialog id="dCar"><form method="dialog">
+  <h3>Which one is your van?</h3>
+  <p class="note" style="margin:0">These are the Bluetooth devices paired with your phone, with the names from your Bluetooth settings. Pick the van’s stereo or Android Auto unit.</p>
+  <div class="carList" id="carList"></div>
+  <p class="note" style="margin:0">Not listed? Pair the stereo in your phone’s Bluetooth settings first, then try again.</p>
+  <div class="dlgBtns"><button type="button" class="ghost" data-close>Cancel</button></div>
 </form></dialog>
 
 <dialog id="dConfirm"><form method="dialog">
@@ -704,7 +713,7 @@ function renderCar(st){
   const warn=[];
   if(!st.canLink){$('carState').textContent='Linking a car needs Android 13 or newer.';$('carLink').hidden=$('carUnlink').hidden=$('carAutoL').hidden=true;return}
   if(st.carLinked){$('carState').innerHTML='Linked to <b></b>. Trips start when your phone connects to it and end about 90 seconds after it disconnects.';$('carState').querySelector('b').textContent=st.carName||'your car'}
-  else $('carState').textContent='Not linked yet. Do this in the van with the stereo on and your phone connected to it by Bluetooth.';
+  else $('carState').textContent='Not linked yet. Your phone needs to be paired with the van’s stereo (it doesn’t have to be in the van right now).';
   $('carLink').textContent=st.carLinked?'Link a different car':'Link your car';
   $('carUnlink').hidden=$('carAutoL').hidden=!st.carLinked;$('carAuto').checked=!!st.autoStart;
   if(st.carLinked&&st.background!=='granted')warn.push('Location is only allowed while the app is open, so trips can’t record when they start by themselves. Tap “Phone settings” → Permissions → Location → <b>Allow all the time</b>.');
@@ -714,7 +723,20 @@ function renderCar(st){
 if(TRIP){
   TRIP.addListener('update',applyTrip);
   document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')syncNative()});
-  $('carLink').onclick=async()=>{try{const r=await TRIP.linkCar();toast('Linked to '+(r?.name||'your car'))}catch(e){if(e?.code!=='CANCELLED')toast(e?.message||String(e))}syncNative()};
+  let carDevs=[];
+  $('carLink').onclick=async()=>{
+    let r;try{r=await TRIP.pairedDevices()}catch(e){toast(e?.message||String(e));return}
+    carDevs=(r?.devices||[]).sort((a,b)=>(b.car-a.car)||(b.audio-a.audio)||String(a.name||'~').localeCompare(String(b.name||'~')));
+    if(!carDevs.length){toast('No paired Bluetooth devices. Pair the van’s stereo in Bluetooth settings first.');return}
+    $('carList').innerHTML=carDevs.map((d,i)=>`<button type="button" data-car="${i}">${esc(d.name||'Unnamed device')}<small>${d.car?'Car audio · ':d.audio?'Audio · ':''}${esc(d.address)}</small></button>`).join('');
+    open($('dCar'));
+  };
+  $('carList').onclick=async e=>{
+    const b=e.target.closest('[data-car]');if(!b)return;const d=carDevs[+b.dataset.car];$('dCar').close();
+    try{const r=await TRIP.linkCar({address:d.address,name:d.name||undefined});toast('Linked to '+(r?.name||d.name||'your car'))}
+    catch(err){if(err?.code!=='CANCELLED')toast(err?.message||String(err))}
+    syncNative();
+  };
   $('carUnlink').onclick=()=>ask('Unlink your car? Trips will no longer start by themselves.',async()=>{await TRIP.unlinkCar();syncNative();toast('Car unlinked')},'Unlink');
   $('carAuto').onchange=async e=>{await TRIP.setAutoStart({on:e.target.checked});syncNative()};
   $('carSettings').onclick=()=>TRIP.openSettings();
