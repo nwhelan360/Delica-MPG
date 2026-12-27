@@ -204,7 +204,7 @@ dialog form{padding:20px;display:grid;gap:12px}
     <div class="row"><h2 class="grow" style="margin:0">Fuel log</h2>
       <button type="button" class="ghost sm" id="copyFuel">Copy as CSV</button>
       <button type="button" class="pri" id="addFill">Log fill-up</button></div>
-    <p class="note">MPG is worked out each time you fill to full: miles since the last full tank ÷ gallons added since then. Partial fills are counted toward the next full tank.</p>
+    <p class="note">MPG is worked out each time you fill to full: miles since the last full tank ÷ gallons added since then. Partial fills are counted toward the next full tank. If your tires aren’t stock size, set the tire correction in <a href="#setup">Setup</a> so the odometer distance is corrected.</p>
     <div id="fuelWrap"></div>
   </section>
 
@@ -269,6 +269,14 @@ dialog form{padding:20px;display:grid;gap:12px}
       <label>About the van (sent with your questions)<textarea id="cfgDesc" rows="3" maxlength="600"></textarea></label>
       <label>My odometer reads in<select id="cfgUnit"><option value="km">Kilometres (km)</option><option value="mi">Miles</option></select></label>
       <p class="note" style="margin:0">Enter readings exactly as your dash shows them. Distances are converted to miles for MPG, cost per mile and “miles left” on maintenance. Changing this doesn’t convert readings you’ve already entered.</p>
+      <h3 style="margin:14px 0 0">Tire size correction</h3>
+      <p class="note" style="margin:0">Bigger-than-stock tires travel farther per turn, so the odometer under-reads and MPG would come out too low. Enter both sizes (from the door sticker or manual, and the tire sidewall) and every distance worked out from the odometer is corrected: MPG, cost per mile and maintenance. GPS trips aren’t affected.</p>
+      <div class="f2">
+        <label>Stock tire size<input id="cfgTireStock" maxlength="20" placeholder="e.g. 215/70R15" autocapitalize="characters"></label>
+        <label>Your tire size<input id="cfgTireNow" maxlength="20" placeholder="e.g. 265/75R16 or 31x10.5R15" autocapitalize="characters"></label>
+      </div>
+      <label>Or, if you’ve measured it: odometer reads low by (%)<input id="cfgOdoFix" type="number" step="0.1" min="-20" max="30" inputmode="decimal" placeholder="leave blank to use the tire sizes"></label>
+      <p class="note" id="tireOut" style="margin:0"></p>
       <div><button class="pri" type="submit">Save</button></div>
     </form>
     <h2 style="margin-top:32px">Backup</h2>
@@ -396,7 +404,29 @@ const mi=n=>n==null?'—':Math.round(n).toLocaleString();
 const COLS=['fills','items','svclog','trips'];
 const KM_MI=0.621371;
 const U=()=>S.cfg.unit==='mi'?'mi':'km'; // odometer unit (default km)
-const K=()=>U()==='km'?KM_MI:1; // odometer units -> miles
+// Tire diameter in mm from a sidewall size: metric "265/75R16" or flotation "31x10.5R15".
+function tireDia(t){
+  t=String(t||'').toUpperCase().replace(/\s+/g,'');
+  let m=t.match(/^(?:P|LT)?(\d{3})\/(\d{2})[A-Z-]*(\d{2}(?:\.\d)?)/);if(m)return +m[3]*25.4+2*m[1]*m[2]/100;
+  m=t.match(/^(\d{2}(?:\.\d+)?)X\d{1,2}(?:\.\d+)?/);if(m)return +m[1]*25.4;
+  return null;
+}
+// Actual distance ÷ odometer distance (1 = no correction).
+function tireF(c=S.cfg){
+  const p=num(c.odoFix);if(p!=null&&p>-20&&p<30)return 1+p/100;
+  const a=tireDia(c.tireStock),b=tireDia(c.tireNow);
+  return a&&b&&b/a>0.8&&b/a<1.3?b/a:1;
+}
+const K=()=>(U()==='km'?KM_MI:1)*tireF(); // odometer units -> real miles
+function tireNote(c){
+  const p=num(c.odoFix),a=tireDia(c.tireStock),b=tireDia(c.tireNow),f=tireF(c);
+  if(p!=null)return f===1?'':`Using your measured correction: actual distance = odometer × ${f.toFixed(3)}.`;
+  if(c.tireStock&&!a)return 'Couldn’t read the stock size. Use a format like 215/70R15.';
+  if(c.tireNow&&!b)return 'Couldn’t read your tire size. Use a format like 265/75R16 or 31x10.5R15.';
+  if(!a||!b)return 'No correction set: distances come straight from the odometer.';
+  if(f===1&&Math.abs(b/a-1)>=0.2)return 'Those sizes are more than 20% apart, which looks like a typo, so no correction is applied.';
+  return `Your tires are ${(b/25.4).toFixed(1)}″ tall vs ${(a/25.4).toFixed(1)}″ stock, so the odometer reads about ${Math.abs((1-1/f)*100).toFixed(1)}% ${f>1?'low':'high'}. Actual distance = odometer × ${f.toFixed(3)}.${Math.abs(f-1)>0.002?' MPG is corrected by the same amount.':''}`;
+}
 const odoT=n=>n==null?'—':Math.round(n).toLocaleString()+' '+U();
 
 /* ---------- state + storage (on this phone) ---------- */
@@ -483,7 +513,7 @@ function render(){
   $('oRange').textContent=C.avg&&num(S.cfg.tank)?mi(C.avg*S.cfg.tank)+' mi':'—';
   renderFuel(C);renderSvc(items,C);renderTrips();drawChart(C);
   if(TRIP?.setSummary)TRIP.setSummary({avgMpg:C.avg?C.avg.toFixed(1):'',lastMpg:C.last?C.last.toFixed(1):'',next:nxt?$('sNextL').textContent+': '+$('sNext').textContent:''}).catch(()=>{});
-  if(document.activeElement?.closest?.('#setupForm')==null){$('cfgName').value=S.cfg.name||'';$('cfgTank').value=S.cfg.tank??'';$('cfgCur').value=S.cfg.cur||'';$('cfgUnit').value=U();$('cfgDesc').value=desc()}
+  if(document.activeElement?.closest?.('#setupForm')==null){$('cfgName').value=S.cfg.name||'';$('cfgTank').value=S.cfg.tank??'';$('cfgCur').value=S.cfg.cur||'';$('cfgUnit').value=U();$('cfgDesc').value=desc();$('cfgTireStock').value=S.cfg.tireStock||'';$('cfgTireNow').value=S.cfg.tireNow||'';$('cfgOdoFix').value=S.cfg.odoFix??'';$('tireOut').textContent=tireNote(S.cfg)}
 }
 function rank(x){const o={over:0,soon:1,ok:2,unset:3}[x.s.state];return o*10-x.s.frac}
 
@@ -659,7 +689,8 @@ $('dDel').onclick=()=>{const id=editing.id;$('dDone').close();ask('Delete this s
 $('hFill').onclick=$('addFill').onclick=()=>fillDlg();
 $('hOdo').onclick=()=>{const C=calc();$('oOdo').value=C.odo!=null?Math.round(C.odo):'';open($('dOdoD'))};
 $('fOdoF').addEventListener('submit',e=>{e.preventDefault();const v=num($('oOdo').value);$('dOdoD').close();if(v==null)return;putCfg({...S.cfg,odo:v,odoDate:today()});toast('Odometer updated')});
-$('setupForm').addEventListener('submit',e=>{e.preventDefault();document.activeElement?.blur();putCfg({...S.cfg,name:$('cfgName').value.trim(),tank:num($('cfgTank').value),cur:$('cfgCur').value.trim()||'$',unit:$('cfgUnit').value,desc:$('cfgDesc').value.trim()});toast('Saved')});
+$('setupForm').addEventListener('submit',e=>{e.preventDefault();document.activeElement?.blur();putCfg({...S.cfg,name:$('cfgName').value.trim(),tank:num($('cfgTank').value),cur:$('cfgCur').value.trim()||'$',unit:$('cfgUnit').value,desc:$('cfgDesc').value.trim(),tireStock:$('cfgTireStock').value.trim(),tireNow:$('cfgTireNow').value.trim(),odoFix:num($('cfgOdoFix').value)});toast('Saved')});
+['cfgTireStock','cfgTireNow','cfgOdoFix'].forEach(id=>$(id).addEventListener('input',()=>$('tireOut').textContent=tireNote({tireStock:$('cfgTireStock').value,tireNow:$('cfgTireNow').value,odoFix:num($('cfgOdoFix').value)})));
 
 $('copyFuel').onclick=async()=>{
   const C=calc(),rows=[['Date','Odometer ('+U()+')','Gallons','Paid','Per gallon','Full','MPG','Station','Notes'],...[...S.fills].sort((a,b)=>a.odo-b.odo).map(f=>[f.date,f.odo,f.gal,f.cost??'',f.gal&&f.cost?(f.cost/f.gal).toFixed(3):'',f.full?'yes':'no',C.mpg[f.id]?C.mpg[f.id].toFixed(2):'',f.station||'',f.note||''])];
@@ -926,6 +957,7 @@ function vanContext(){
   const C=calc(),L=[];
   L.push('About my van: '+desc());
   if(C.odo!=null)L.push('Current odometer: '+odoT(C.odo)+(U()==='km'?' (≈'+mi(C.odo*KM_MI)+' mi)':'')+'.');
+  if(tireF()!==1)L.push(`Tires: ${S.cfg.tireNow||'non-stock'}${S.cfg.tireStock?' (stock '+S.cfg.tireStock+')':''}; MPG below is corrected for odometer error (actual distance = odometer × ${tireF().toFixed(3)}).`);
   if(C.avg)L.push(`Fuel economy: ${C.avg.toFixed(1)} US MPG average over ${C.segs.length} full tank${C.segs.length>1?'s':''}; last tank ${C.last.toFixed(1)} MPG`+(C.segs.length>2?`; previous tanks ${C.segs.slice(-6,-1).map(x=>x.mpg.toFixed(1)).join(', ')}`:'')+'.');
   const mixAll=driveMix(null,null),mixLast=C.segs.length?driveMix(C.segs[C.segs.length-1].from,C.segs[C.segs.length-1].date):null;
   if(mixAll)L.push(`Driving mix from GPS trips: ${mixAll.pct}% highway (${HWY_MPH}+ mph) over ${mixAll.miles.toFixed(0)} tracked miles`+(mixLast?`; last tank ${mixLast.pct}% highway`:'')+'.');
