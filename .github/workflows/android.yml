@@ -74,7 +74,11 @@ jobs:
         run: |
           chmod +x gradlew
           set -o pipefail
-          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build.log
+          # Retry once: downloads from Maven repositories occasionally fail on the runner.
+          ./gradlew assembleRelease --no-daemon --stacktrace 2>&1 | tee ../build.log || {
+            echo "Build failed; retrying in 30 seconds"; sleep 30
+            ./gradlew assembleRelease --no-daemon --stacktrace --refresh-dependencies 2>&1 | tee ../build.log
+          }
 
       - name: Show the end of the build log as an error
         if: failure()
