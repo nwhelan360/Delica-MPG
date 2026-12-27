@@ -235,6 +235,7 @@ dialog form{padding:20px;display:grid;gap:12px}
     <div class="row">
       <button type="button" class="pri" id="tStart">Start trip</button>
       <button type="button" id="tStop" disabled>Stop &amp; save</button>
+      <button type="button" class="ghost" id="tOdo">Note odometer</button>
       <span class="note" id="tAcc"></span>
     </div>
     <p class="note">Highway = miles driven at 45 mph or faster; everything slower counts as city. Each fill-up also shows the highway/city split of the trips you recorded on that tank.</p>
@@ -269,14 +270,15 @@ dialog form{padding:20px;display:grid;gap:12px}
       <label>About the van (sent with your questions)<textarea id="cfgDesc" rows="3" maxlength="600"></textarea></label>
       <label>My odometer reads in<select id="cfgUnit"><option value="km">Kilometres (km)</option><option value="mi">Miles</option></select></label>
       <p class="note" style="margin:0">Enter readings exactly as your dash shows them. Distances are converted to miles for MPG, cost per mile and “miles left” on maintenance. Changing this doesn’t convert readings you’ve already entered.</p>
-      <h3 style="margin:14px 0 0">Tire size correction</h3>
-      <p class="note" style="margin:0">Bigger-than-stock tires travel farther per turn, so the odometer under-reads and MPG would come out too low. Enter both sizes (from the door sticker or manual, and the tire sidewall) and every distance worked out from the odometer is corrected: MPG, cost per mile and maintenance. GPS trips aren’t affected.</p>
+      <h3 style="margin:14px 0 0">Odometer correction</h3>
+      <p class="note" style="margin:0">Non-stock tires (and an older odometer’s own error) make the odometer read high or low, which throws off MPG, cost per mile and maintenance. The app corrects for it two ways. <b>Tire sizes</b> give an estimate straight away. The <b>GPS check</b> measures it: it compares GPS trip miles with the odometer between fill-ups (or odometer notes on the Trip meter) where every mile in between was tracked, and takes over once it has 50 verified miles. For readings to count, log fill-ups at the pump in the Android app so their place is saved.</p>
       <div class="f2">
-        <label>Stock tire size<input id="cfgTireStock" maxlength="20" placeholder="e.g. 215/70R15" autocapitalize="characters"></label>
-        <label>Your tire size<input id="cfgTireNow" maxlength="20" placeholder="e.g. 265/75R16 or 31x10.5R15" autocapitalize="characters"></label>
+        <label>Stock tire size<input id="cfgTireStock" maxlength="20" placeholder="215/80R15" autocapitalize="characters"></label>
+        <label>Your tire size<input id="cfgTireNow" maxlength="20" placeholder="e.g. 235/75R15" autocapitalize="characters"></label>
       </div>
-      <label>Or, if you’ve measured it: odometer reads low by (%)<input id="cfgOdoFix" type="number" step="0.1" min="-20" max="30" inputmode="decimal" placeholder="leave blank to use the tire sizes"></label>
+      <label>Or, if you’ve measured it: odometer reads low by (%)<input id="cfgOdoFix" type="number" step="0.1" min="-20" max="30" inputmode="decimal" placeholder="leave blank to use GPS / tire sizes"></label>
       <p class="note" id="tireOut" style="margin:0"></p>
+      <div id="calWrap"></div>
       <div><button class="pri" type="submit">Save</button></div>
     </form>
     <h2 style="margin-top:32px">Backup</h2>
@@ -401,7 +403,7 @@ const addMonths=(s,n)=>{const d=parseD(s);if(!d)return null;const t=new Date(d.g
 const dayMs=864e5;
 const num=v=>{const n=parseFloat(v);return isFinite(n)?n:null};
 const mi=n=>n==null?'—':Math.round(n).toLocaleString();
-const COLS=['fills','items','svclog','trips'];
+const COLS=['fills','items','svclog','trips','odos']; // odos: odometer readings with time and place, for the GPS check
 const KM_MI=0.621371;
 const U=()=>S.cfg.unit==='mi'?'mi':'km'; // odometer unit (default km)
 // Tire diameter in mm from a sidewall size: metric "265/75R16" or flotation "31x10.5R15".
@@ -411,29 +413,76 @@ function tireDia(t){
   m=t.match(/^(\d{2}(?:\.\d+)?)X\d{1,2}(?:\.\d+)?/);if(m)return +m[1]*25.4;
   return null;
 }
-// Actual distance ÷ odometer distance (1 = no correction).
-function tireF(c=S.cfg){
-  const p=num(c.odoFix);if(p!=null&&p>-20&&p<30)return 1+p/100;
-  const a=tireDia(c.tireStock),b=tireDia(c.tireNow);
+const STOCK_TIRE='215/80R15'; // Delica L400 factory size
+const tireOf=c=>c.tireStock??STOCK_TIRE;
+// Correction from tire sizes alone (1 = none).
+function tireOnly(c=S.cfg){
+  const a=tireDia(tireOf(c)),b=tireDia(c.tireNow);
   return a&&b&&b/a>0.8&&b/a<1.3?b/a:1;
 }
+/* GPS check: compare GPS trip miles with the odometer between two readings, but only across stretches where
+   the recorded trips join up end to end (each starts where the last one ended, within GAP_MI), from the
+   place the first reading was taken to the place of the second. Any untracked driving breaks the chain. */
+const GAP_MI=0.5,CAL_MIN=50;let CAL=null;
+const ll=(lat,lon)=>lat!=null&&lon!=null?{latitude:+lat,longitude:+lon}:null;
+function odoReadings(){
+  const r=[];
+  for(const f of S.fills)if(num(f.odo)!=null&&f.ts&&f.lat!=null&&ymd(new Date(f.ts))===f.date)r.push({ts:f.ts,odo:+f.odo,at:ll(f.lat,f.lon),what:'fill-up'});
+  for(const o of S.odos)if(num(o.odo)!=null&&o.ts&&o.lat!=null)r.push({ts:o.ts,odo:+o.odo,at:ll(o.lat,o.lon),what:'odometer note'});
+  return r.sort((a,b)=>a.ts-b.ts);
+}
+function gpsCal(){
+  const R=odoReadings(),unit=U()==='km'?KM_MI:1,trips=[...S.trips].sort((a,b)=>a.start-b.start);let segs=[];
+  for(let i=1;i<R.length;i++){
+    const A=R[i-1],B=R[i],od=(B.odo-A.odo)*unit;
+    if(!(od>=10)||B.ts-A.ts>45*dayMs)continue;
+    if(trips.some(t=>(t.start<A.ts&&t.end>A.ts)||(t.start<B.ts&&t.end>B.ts)))continue; // a trip ran across a reading
+    const T=trips.filter(t=>t.start>=A.ts&&t.end<=B.ts);
+    if(!T.length||T.some(t=>t.lat0==null||t.lat1==null))continue;
+    let gps=0,prev=A.at,ok=true;
+    for(const t of T){const g=hav(prev,ll(t.lat0,t.lon0));if(g>GAP_MI){ok=false;break}gps+=g+(+t.miles);prev=ll(t.lat1,t.lon1)}
+    const g=ok?hav(prev,B.at):Infinity;if(g>GAP_MI)continue;gps+=g;
+    const ratio=gps/od;if(ratio<0.85||ratio>1.25)continue;
+    segs.push({A,B,gps,odo:od,ratio,trips:T.length});
+  }
+  if(segs.length>=3){const m=[...segs].sort((a,b)=>a.ratio-b.ratio)[segs.length>>1].ratio;segs=segs.filter(x=>Math.abs(x.ratio/m-1)<0.03)} // drop odd ones out
+  const miles=segs.reduce((s,x)=>s+x.odo,0);
+  return{segs,miles,f:miles?segs.reduce((s,x)=>s+x.gps,0)/miles:null};
+}
+const cal=()=>CAL||(CAL=gpsCal());
+// Actual distance ÷ odometer distance (1 = no correction): measured % if entered, else the GPS check once it has
+// enough verified miles, else the tire sizes.
+function odoSrc(c=S.cfg){
+  const p=num(c.odoFix);if(p!=null&&p>-20&&p<30)return{f:1+p/100,src:'manual'};
+  const g=cal();if(g.f&&g.miles>=CAL_MIN)return{f:g.f,src:'gps'};
+  const t=tireOnly(c);return{f:t,src:t===1?'none':'tires'};
+}
+const tireF=c=>odoSrc(c).f;
 const K=()=>(U()==='km'?KM_MI:1)*tireF(); // odometer units -> real miles
+const pctLow=f=>`${Math.abs((1-1/f)*100).toFixed(1)}% ${f>=1?'low':'high'}`;
 function tireNote(c){
-  const p=num(c.odoFix),a=tireDia(c.tireStock),b=tireDia(c.tireNow),f=tireF(c);
-  if(p!=null)return f===1?'':`Using your measured correction: actual distance = odometer × ${f.toFixed(3)}.`;
-  if(c.tireStock&&!a)return 'Couldn’t read the stock size. Use a format like 215/70R15.';
-  if(c.tireNow&&!b)return 'Couldn’t read your tire size. Use a format like 265/75R16 or 31x10.5R15.';
-  if(!a||!b)return 'No correction set: distances come straight from the odometer.';
-  if(f===1&&Math.abs(b/a-1)>=0.2)return 'Those sizes are more than 20% apart, which looks like a typo, so no correction is applied.';
-  return `Your tires are ${(b/25.4).toFixed(1)}″ tall vs ${(a/25.4).toFixed(1)}″ stock, so the odometer reads about ${Math.abs((1-1/f)*100).toFixed(1)}% ${f>1?'low':'high'}. Actual distance = odometer × ${f.toFixed(3)}.${Math.abs(f-1)>0.002?' MPG is corrected by the same amount.':''}`;
+  const a=tireDia(tireOf(c)),b=tireDia(c.tireNow),t=tireOnly(c),g=cal(),o=odoSrc(c),L=[];
+  if(tireOf(c)&&!a)L.push('Couldn’t read the stock size. Use a format like 215/80R15.');
+  else if(c.tireNow&&!b)L.push('Couldn’t read your tire size. Use a format like 235/75R15 or 31x10.5R15.');
+  else if(a&&b&&t===1&&Math.abs(b/a-1)>=0.2)L.push('Those sizes are more than 20% apart, which looks like a typo, so they’re ignored.');
+  else if(a&&b)L.push(`From tire sizes: ${(b/25.4).toFixed(1)}″ tall vs ${(a/25.4).toFixed(1)}″ stock, so the odometer reads about ${pctLow(t)}.`);
+  if(g.f)L.push(`From GPS: ${g.miles.toFixed(0)} verified mi across ${g.segs.length} stretch${g.segs.length>1?'es':''}: the odometer reads ${pctLow(g.f)}.`+(g.miles<CAL_MIN?` Used once there are ${CAL_MIN} verified miles.`:''));
+  else L.push(`From GPS: no verified stretches yet (needs ${CAL_MIN} mi).`);
+  L.push(o.src==='manual'?`In use: your measured figure, odometer × ${o.f.toFixed(3)}.`:o.src==='gps'?`In use: GPS measurement, odometer × ${o.f.toFixed(3)}.`:o.src==='tires'?`In use: tire sizes, odometer × ${o.f.toFixed(3)}.`:'In use: no correction (odometer as is).');
+  return L.join(' ');
+}
+function calList(){
+  const g=cal();if(!g.segs.length)return '';
+  return '<table class="stack" style="margin-top:6px"><thead><tr><th>Stretch</th><th class="n">GPS mi</th><th class="n">Odometer mi</th><th class="n">Reads</th></tr></thead><tbody>'+
+    g.segs.slice(-8).reverse().map(x=>`<tr><td>${esc(fmtD(ymd(new Date(x.A.ts))))} → ${esc(fmtD(ymd(new Date(x.B.ts))))} (${x.trips} trip${x.trips>1?'s':''})</td><td class="n">${x.gps.toFixed(1)}</td><td class="n">${x.odo.toFixed(1)}</td><td class="n">${esc(pctLow(x.ratio))}</td></tr>`).join('')+'</tbody></table>';
 }
 const odoT=n=>n==null?'—':Math.round(n).toLocaleString()+' '+U();
 
 /* ---------- state + storage (on this phone) ---------- */
-const S={fills:[],items:[],svclog:[],trips:[],cfg:{}};
+const S={fills:[],items:[],svclog:[],trips:[],odos:[],cfg:{}};
 const LK='vanmpg.v1';
-function loadLocal(){try{const o=JSON.parse(localStorage.getItem(LK)||'{}');for(const c of COLS)S[c]=Array.isArray(o[c])?o[c]:[];S.cfg=o.cfg||{};return true}catch(e){return false}}
-function saveLocal(){try{localStorage.setItem(LK,JSON.stringify({v:1,fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,cfg:S.cfg,saved:Date.now()}));return true}catch(e){setStatus('Could not save — storage is full or blocked.');return false}}
+function loadLocal(){CAL=null;try{const o=JSON.parse(localStorage.getItem(LK)||'{}');for(const c of COLS)S[c]=Array.isArray(o[c])?o[c]:[];S.cfg=o.cfg||{};return true}catch(e){return false}}
+function saveLocal(){try{CAL=null;localStorage.setItem(LK,JSON.stringify({v:1,fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,odos:S.odos,cfg:S.cfg,saved:Date.now()}));return true}catch(e){setStatus('Could not save — storage is full or blocked.');return false}}
 function upsert(c,o){const a=S[c],i=a.findIndex(x=>x.id===o.id);if(i>=0)a[i]=o;else a.push(o)}
 async function put(c,o){upsert(c,o);saveLocal();render()}
 async function del(c,id){S[c]=S[c].filter(x=>x.id!==id);saveLocal();render()}
@@ -513,7 +562,7 @@ function render(){
   $('oRange').textContent=C.avg&&num(S.cfg.tank)?mi(C.avg*S.cfg.tank)+' mi':'—';
   renderFuel(C);renderSvc(items,C);renderTrips();drawChart(C);
   if(TRIP?.setSummary)TRIP.setSummary({avgMpg:C.avg?C.avg.toFixed(1):'',lastMpg:C.last?C.last.toFixed(1):'',next:nxt?$('sNextL').textContent+': '+$('sNext').textContent:''}).catch(()=>{});
-  if(document.activeElement?.closest?.('#setupForm')==null){$('cfgName').value=S.cfg.name||'';$('cfgTank').value=S.cfg.tank??'';$('cfgCur').value=S.cfg.cur||'';$('cfgUnit').value=U();$('cfgDesc').value=desc();$('cfgTireStock').value=S.cfg.tireStock||'';$('cfgTireNow').value=S.cfg.tireNow||'';$('cfgOdoFix').value=S.cfg.odoFix??'';$('tireOut').textContent=tireNote(S.cfg)}
+  if(document.activeElement?.closest?.('#setupForm')==null){$('cfgName').value=S.cfg.name||'';$('cfgTank').value=S.cfg.tank??'';$('cfgCur').value=S.cfg.cur||'';$('cfgUnit').value=U();$('cfgDesc').value=desc();$('cfgTireStock').value=tireOf(S.cfg);$('cfgTireNow').value=S.cfg.tireNow||'';$('cfgOdoFix').value=S.cfg.odoFix??'';$('tireOut').textContent=tireNote(S.cfg);$('calWrap').innerHTML=calList()}
 }
 function rank(x){const o={over:0,soon:1,ok:2,unset:3}[x.s.state];return o*10-x.s.frac}
 
@@ -635,6 +684,7 @@ $('fFill').addEventListener('submit',e=>{
   const o={id:editing?.id||uid(),date:$('fDate').value,odo:num($('fOdo').value),gal:num($('fGal').value),cost:num($('fCost').value),full:$('fFull').checked,station:$('fStation').value.trim(),note:$('fNote').value.trim(),ts:editing?.ts||Date.now()};
   if(o.odo==null||!o.gal){toast('Odometer and gallons are needed');return}
   $('dFill').close();put('fills',o);
+  if(!editing&&o.date===today())placeLater('fills',o.id);
   const m=calc().mpg[o.id];toast(m?`Saved · ${m.toFixed(1)} MPG this tank`:'Fill-up saved');
 });
 $('fDel').onclick=()=>{const id=editing.id;$('dFill').close();ask('Delete this fill-up?',()=>del('fills',id))};
@@ -687,8 +737,8 @@ $('fDone').addEventListener('submit',async e=>{
 $('dDel').onclick=()=>{const id=editing.id;$('dDone').close();ask('Delete this service record?',()=>del('svclog',id))};
 
 $('hFill').onclick=$('addFill').onclick=()=>fillDlg();
-$('hOdo').onclick=()=>{const C=calc();$('oOdo').value=C.odo!=null?Math.round(C.odo):'';open($('dOdoD'))};
-$('fOdoF').addEventListener('submit',e=>{e.preventDefault();const v=num($('oOdo').value);$('dOdoD').close();if(v==null)return;putCfg({...S.cfg,odo:v,odoDate:today()});toast('Odometer updated')});
+$('tOdo').onclick=$('hOdo').onclick=()=>{const C=calc();$('oOdo').value=C.odo!=null?Math.round(C.odo):'';open($('dOdoD'))};
+$('fOdoF').addEventListener('submit',e=>{e.preventDefault();const v=num($('oOdo').value);$('dOdoD').close();if(v==null)return;const id=uid();S.odos.push({id,ts:Date.now(),odo:v});putCfg({...S.cfg,odo:v,odoDate:today()});placeLater('odos',id);toast('Odometer noted')});
 $('setupForm').addEventListener('submit',e=>{e.preventDefault();document.activeElement?.blur();putCfg({...S.cfg,name:$('cfgName').value.trim(),tank:num($('cfgTank').value),cur:$('cfgCur').value.trim()||'$',unit:$('cfgUnit').value,desc:$('cfgDesc').value.trim(),tireStock:$('cfgTireStock').value.trim(),tireNow:$('cfgTireNow').value.trim(),odoFix:num($('cfgOdoFix').value)});toast('Saved')});
 ['cfgTireStock','cfgTireNow','cfgOdoFix'].forEach(id=>$(id).addEventListener('input',()=>$('tireOut').textContent=tireNote({tireStock:$('cfgTireStock').value,tireNow:$('cfgTireNow').value,odoFix:num($('cfgOdoFix').value)})));
 
@@ -700,20 +750,28 @@ $('copyFuel').onclick=async()=>{
 
 let tt;function toast(t){const el=$('toast');el.textContent=t;el.classList.add('on');clearTimeout(tt);tt=setTimeout(()=>el.classList.remove('on'),2600)}
 
+/* Where the phone is now, for odometer readings taken at the van (GPS check). Asks for nothing new on the web. */
+async function hereNow(){
+  if(!navigator.geolocation)return null;
+  if(!TRIP){try{if((await navigator.permissions?.query({name:'geolocation'}))?.state!=='granted')return null}catch(e){return null}}
+  return new Promise(res=>navigator.geolocation.getCurrentPosition(p=>res(p.coords.accuracy<=100?{lat:+p.coords.latitude.toFixed(6),lon:+p.coords.longitude.toFixed(6)}:null),()=>res(null),{enableHighAccuracy:true,maximumAge:180000,timeout:20000}));
+}
+function placeLater(col,id){hereNow().then(l=>{if(!l)return;const x=S[col].find(y=>y.id===id);if(x&&x.lat==null)put(col,{...x,...l})})}
+
 /* ---------- GPS trip meter ---------- */
 // In the browser this only runs while the app is on screen. In the Android app it runs as a
 // background service with a notification, so it keeps counting with the screen off.
-const T={watch:null,start:0,miles:0,hwy:0,last:null,tick:null,lock:null};
+const T={watch:null,start:0,miles:0,hwy:0,first:null,last:null,tick:null,lock:null};
 const TK=LK+'.trip';
 const hav=(a,b)=>{const R=3958.8,r=x=>x*Math.PI/180,dLa=r(b.latitude-a.latitude),dLo=r(b.longitude-a.longitude),h=Math.sin(dLa/2)**2+Math.cos(r(a.latitude))*Math.cos(r(b.latitude))*Math.sin(dLo/2)**2;return 2*R*Math.asin(Math.sqrt(h))};
 function tripUI(){ $('tMi').textContent=T.miles.toFixed(1);$('tHwy').textContent=T.miles>=0.1?Math.round(100*Math.min(1,T.hwy/T.miles)):'–';$('tTime').textContent=T.start?dur(Date.now()-T.start):'0:00';$('tStart').disabled=T.watch!=null;$('tStop').disabled=T.watch==null;$('tStart').textContent=T.start&&T.watch==null?'Resume trip':'Start trip'}
-function saveTrip(){try{localStorage.setItem(TK,JSON.stringify({start:T.start,miles:T.miles,hwy:T.hwy,last:T.last}))}catch(e){}}
+function saveTrip(){try{localStorage.setItem(TK,JSON.stringify({start:T.start,miles:T.miles,hwy:T.hwy,first:T.first,last:T.last}))}catch(e){}}
 function onPoint(c){
   $('tAcc').textContent='GPS accuracy ±'+Math.round(c.accuracy*3.281)+' ft';
   $('tMph').textContent=c.speed!=null&&c.speed>=0?Math.round(c.speed*2.237):'–';
   if(c.accuracy>50)return;
   const p={latitude:c.latitude,longitude:c.longitude,time:c.time||Date.now()};
-  if(T.last){const d=hav(T.last,p),hrs=Math.max((p.time-T.last.time)/36e5,1/3600);if(d<0.004)return;if(d/hrs<110){T.miles+=d;if(d/hrs>=HWY_MPH)T.hwy+=d}T.last=p}else T.last=p;
+  if(T.last){const d=hav(T.last,p),hrs=Math.max((p.time-T.last.time)/36e5,1/3600);if(d<0.004)return;if(d/hrs<110){T.miles+=d;if(d/hrs>=HWY_MPH)T.hwy+=d}T.last=p}else{T.last=p;if(!T.first)T.first=p}
   saveTrip();tripUI();
 }
 async function startWatch(){
@@ -729,20 +787,20 @@ async function startWatch(){
   }
   clearInterval(T.tick);T.tick=setInterval(tripUI,1000);tripUI();
 }
-$('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.hwy=0;T.last=null;saveTrip()}else T.last=null;startWatch()};
+$('tStart').onclick=()=>{if(!T.start){T.start=Date.now();T.miles=0;T.hwy=0;T.first=null;T.last=null;saveTrip()}else T.last=null;startWatch()};
 function stopWatch(){
   if(T.watch!=null&&!TRIP)navigator.geolocation.clearWatch(T.watch)
   T.watch=null;clearInterval(T.tick);try{T.lock?.release()}catch(e){}T.lock=null;tripUI()
 }
 // Pick a running trip back up if the app was closed or reloaded mid-trip.
-if(!TRIP)try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.hwy=+o.hwy||0;T.last=o.last||null;tripUI()}}catch(e){}
+if(!TRIP)try{const o=JSON.parse(localStorage.getItem(TK)||'null');if(o&&o.start&&Date.now()-o.start<2*dayMs){T.start=o.start;T.miles=+o.miles||0;T.hwy=+o.hwy||0;T.first=o.first||null;T.last=o.last||null;tripUI()}}catch(e){}
 if(TRIP)$('gpsNote').innerHTML='Keeps counting with the screen off or while you use other apps. A notification shows while a trip runs. You can also have trips start by themselves when your phone connects to the van: see <a href="#setup">Setup → Auto-start with your car</a>.';
 /* native trips: the Android service records trips (also ones started by the car) and hands them over here */
 let importing=false;
 async function importTrips(){
   if(!TRIP||importing)return;importing=true;
   try{const r=await TRIP.takeTrips(),list=r?.trips||[];
-    for(const t of list)await put('trips',{id:uid(),start:t.start,end:t.end,miles:+(+t.miles).toFixed(2),...(t.hwy!=null?{hwy:+(+t.hwy).toFixed(2)}:{}),auto:t.source==='auto'});
+    for(const t of list)await put('trips',{id:uid(),start:t.start,end:t.end,miles:+(+t.miles).toFixed(2),...(t.hwy!=null?{hwy:+(+t.hwy).toFixed(2)}:{}),...(t.lat0!=null&&t.lat1!=null?{lat0:t.lat0,lon0:t.lon0,lat1:t.lat1,lon1:t.lon1}:{}),auto:t.source==='auto'});
     if(list.length===1)toast('Trip saved: '+(+list[0].miles).toFixed(1)+' mi'+(list[0].source==='auto'?' (recorded automatically)':''));
     else if(list.length>1)toast(list.length+' trips saved, '+list.reduce((s,t)=>s+(+t.miles),0).toFixed(1)+' mi in total');
   }catch(e){}finally{importing=false}
@@ -798,7 +856,7 @@ if(TRIP){
   syncNative();
 }
 /* backup */
-$('bkSave').onclick=async()=>{const blob=new Blob([JSON.stringify({app:'van-mpg',v:1,exported:new Date().toISOString(),fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,cfg:S.cfg},null,1)],{type:'application/json'}),name='van-mpg-backup-'+today()+'.json',file=new File([blob],name,{type:'application/json'});
+$('bkSave').onclick=async()=>{const blob=new Blob([JSON.stringify({app:'van-mpg',v:1,exported:new Date().toISOString(),fills:S.fills,items:S.items,svclog:S.svclog,trips:S.trips,odos:S.odos,cfg:S.cfg},null,1)],{type:'application/json'}),name='van-mpg-backup-'+today()+'.json',file=new File([blob],name,{type:'application/json'});
   if(FS&&SHARE){FS.writeFile({path:name,data:JSON.stringify(JSON.parse(await blob.text()),null,1),directory:'CACHE',encoding:'utf8'}).then(r=>SHARE.share({title:name,files:[r.uri]})).then(done).catch(e=>{if(!/cancel/i.test(e?.message||''))toast('Couldn’t share the backup: '+(e?.message||e))});return}
   if(navigator.canShare?.({files:[file]})){navigator.share({files:[file],title:name}).then(done).catch(e=>{if(e.name!=='AbortError')dl()})}else dl();
   function dl(){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},1000);done()}
@@ -815,7 +873,7 @@ $('installBtn').onclick=async()=>{if(!deferred)return;deferred.prompt();await de
 if(!NATIVE&&'serviceWorker' in navigator&&location.protocol!=='file:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 if(NATIVE){$('installSec').hidden=true;$('askGo').removeAttribute('target')}
 $('tStop').onclick=async()=>{if(TRIP){await TRIP.stop().catch(()=>{});applyTrip({active:false});await importTrips();return}
-  const end=Date.now(),m=T.miles,hw=T.hwy,s=T.start;stopWatch();T.start=0;T.miles=0;T.hwy=0;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2),hwy:+Math.min(hw,m).toFixed(2)});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
+  const end=Date.now(),m=T.miles,hw=T.hwy,s=T.start,a=T.first,z=T.last;stopWatch();T.start=0;T.miles=0;T.hwy=0;T.first=null;T.last=null;try{localStorage.removeItem(TK)}catch(e){}tripUI();if(m>0.05){put('trips',{id:uid(),start:s,end,miles:+m.toFixed(2),hwy:+Math.min(hw,m).toFixed(2),...(a&&z?{lat0:a.latitude,lon0:a.longitude,lat1:z.latitude,lon1:z.longitude}:{})});toast('Trip saved: '+m.toFixed(1)+' mi')}else toast('Trip too short to save')};
 function gpsBlocked(){const n=$('gpsNote');n.textContent=TRIP?'Location permission is off for Delica MPG. Open Settings → Apps → Delica MPG → Permissions → Location and allow it, then try again.':'Location is turned off for this app. Allow location for this site in your phone’s browser settings, then try again. (MPG doesn’t need GPS — it comes from the odometer at each fill-up.)';n.style.borderColor='var(--warn)';if(TRIP){const b=document.createElement('button');b.type='button';b.textContent='Open settings';b.style.marginTop='8px';b.onclick=()=>TRIP.openSettings();n.append(document.createElement('br'),b)}}
 function keepAwake(){try{navigator.wakeLock?.request('screen').then(l=>{T.lock=l;l.addEventListener?.('release',()=>{if(T.lock===l)T.lock=null})}).catch(()=>{})}catch(e){}}
 document.addEventListener('visibilitychange',()=>{if(T.watch!=null&&document.visibilityState==='visible'&&!T.lock)keepAwake()});

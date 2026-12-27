@@ -149,6 +149,11 @@ public class TripService extends Service implements LocationListener {
             t.put("miles", Math.round(miles * 100) / 100.0);
             t.put("hwy", Math.round(Math.min(getD(p, "hwy", 0), miles) * 100) / 100.0);
             t.put("source", p.getString("source", "manual"));
+            // Where the trip started and ended, so the app can check trips join up end to end (odometer GPS check).
+            if (p.contains("lat0") && p.contains("lat")) {
+                t.put("lat0", getD(p, "lat0", 0)); t.put("lon0", getD(p, "lon0", 0));
+                t.put("lat1", getD(p, "lat", 0)); t.put("lon1", getD(p, "lon", 0));
+            }
             if (miles >= 0.05) {
                 JSONArray pending = new JSONArray(p.getString("pending", "[]"));
                 pending.put(t);
@@ -159,7 +164,7 @@ public class TripService extends Service implements LocationListener {
         }
         // Stopped while still on Android Auto (e.g. by hand at a fuel stop): don't restart until it disconnects.
         if (CarWatchJob.androidAuto(c)) p.edit().putBoolean("aaHold", true).apply();
-        p.edit().putBoolean("active", false).remove("miles").remove("hwy").remove("lat").remove("lon").remove("time").remove("source").apply();
+        p.edit().putBoolean("active", false).remove("miles").remove("hwy").remove("lat").remove("lon").remove("lat0").remove("lon0").remove("time").remove("source").apply();
         notifyListener(c, -1);
         return t;
     }
@@ -231,7 +236,7 @@ public class TripService extends Service implements LocationListener {
                 .putString("miles", "0")
                 .putString("hwy", "0")
                 .putString("source", ACTION_CAR_ON.equals(action) ? "auto" : "manual")
-                .remove("lat").remove("lon").remove("time")
+                .remove("lat").remove("lon").remove("lat0").remove("lon0").remove("time")
                 .apply();
         }
         if (!goForeground(null)) {
@@ -323,7 +328,8 @@ public class TripService extends Service implements LocationListener {
         if (l.hasAccuracy() && l.getAccuracy() > MAX_ACCURACY_M) { notifyListener(this, lastMph); return; }
         long time = l.getTime() > 0 ? l.getTime() : System.currentTimeMillis();
         if (!p.contains("lat")) {
-            p.edit().putString("lat", String.valueOf(l.getLatitude())).putString("lon", String.valueOf(l.getLongitude())).putLong("time", time).apply();
+            String la = String.valueOf(l.getLatitude()), lo = String.valueOf(l.getLongitude());
+            p.edit().putString("lat", la).putString("lon", lo).putString("lat0", la).putString("lon0", lo).putLong("time", time).apply();
             notifyListener(this, lastMph);
             return;
         }
